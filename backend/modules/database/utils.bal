@@ -21,6 +21,7 @@ import ballerina/lang.regexp;
 import ballerina/log;
 import ballerina/sql;
 import ballerina/time;
+import ballerina/url;
 
 # Build the database update query with dynamic attributes.
 #
@@ -781,7 +782,8 @@ isolated function buildPageRoutePredicate(string? pageRoute) returns sql:Paramet
         )`;
     }
 
-    string pageAddress = FLIGHT_DECK_PAGE_ADDRESS_PREFIX + re `/`.replaceAll(cleanRoute, "%2F");
+    string|error encodedRoute = url:encode(cleanRoute, "UTF-8");
+    string pageAddress = FLIGHT_DECK_PAGE_ADDRESS_PREFIX + (encodedRoute is string ? encodedRoute : re `/`.replaceAll(cleanRoute, "%2F"));
     string childAddressStart = pageAddress + "%2F";
 
     return ` AND (
