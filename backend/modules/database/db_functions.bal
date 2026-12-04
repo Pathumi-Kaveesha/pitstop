@@ -78,6 +78,15 @@ public isolated function isPathTakenByOther(string path, int exceptRouteId) retu
     return matches > 0;
 }
 
+# Whether a content exists and is not deleted.
+#
+# + contentId - The content to look for
+# + return - True if it does, or an error
+public isolated function isLiveContent(int contentId) returns boolean|error {
+    int matches = check dbClient->queryRow(liveContentQuery(contentId));
+    return matches > 0;
+}
+
 # Whether a route exists and is not deleted.
 #
 # + routeId - The route to look for

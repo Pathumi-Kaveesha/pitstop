@@ -3006,6 +3006,21 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:BadRequest>{body: {message: invalid}};
         }
 
+        foreach types:HomeLayoutCard card in layout.today {
+            types:HomeLayoutMaterial? material = card.material;
+            if material is types:HomeLayoutMaterial {
+                boolean|error live = database:isLiveContent(material.contentId);
+                if live is error {
+                    string customError = "Error while checking a card's material";
+                    log:printError(customError, live);
+                    return <http:InternalServerError>{body: {message: customError}};
+                }
+                if !live {
+                    return <http:BadRequest>{body: {message: "A material card points at a content that doesn't exist."}};
+                }
+            }
+        }
+
         error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii());
         if saved is error {
             string customError = "Error while publishing the Home layout";

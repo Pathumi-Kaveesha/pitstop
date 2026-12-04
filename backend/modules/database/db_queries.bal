@@ -2300,6 +2300,14 @@ isolated function lockRouteTreeQuery() returns sql:ParameterizedQuery => `
     SELECT route_id FROM route ORDER BY route_id LIMIT 1 FOR UPDATE
 `;
 
+# Query to count the given content when it exists and is not deleted.
+#
+# + contentId - The content to look for
+# + return - SQL parameterized query
+isolated function liveContentQuery(int contentId) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM content WHERE content_id = ${contentId} AND COALESCE(is_deleted, 0) = 0
+`;
+
 # Query to count the given route when it exists and is not deleted.
 #
 # + routeId - The route to look for
