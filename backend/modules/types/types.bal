@@ -144,6 +144,8 @@ public type AnalyticsFilter record {|
     string? userEmail = ();
     # Optional page route filter
     string? pageRoute = ();
+    # Optional single content: only the top content query uses it, to give the numbers of that one content
+    int? contentId = ();
     # Optional sorting field for top content queries
     string? sortBy = "totalViews";
     # Viewer timezone offset in minutes (e.g. 330 for +05:30)
@@ -245,6 +247,16 @@ public type TrafficPeakMetric record {|
     # Day of the week (Monday - Sunday)
     string dayOfWeek;
     # Number of visits during the peak time
+    int visitCount;
+|};
+
+# Content views in one hour slot of one weekday, for the activity heat map. Slots with no views are not sent.
+public type ActivityHeatmapCell record {|
+    # Day of the week (Monday - Sunday)
+    string dayOfWeek;
+    # Hour of the day (0-23), in the viewer's time zone
+    int hourOfDay;
+    # Number of content views in that hour, added up over every such weekday in the period
     int visitCount;
 |};
 
@@ -820,4 +832,81 @@ public type PreviewStatusResponse record {|
     *http:Ok;
     # The payload body.
     PreviewStatus body;
+|};
+# One section of the Home page, shown or hidden.
+public type HomeLayoutSection record {|
+    # Which section: quick, today, feed or spotlight
+    string id;
+    # Whether it is shown
+    boolean visible;
+|};
+
+# A material (a content) a Home card opens.
+public type HomeLayoutMaterial record {|
+    # The content's id
+    int contentId;
+    # Its title when it was chosen
+    string title;
+    # Its link when it was chosen
+    string link;
+    # Its type when it was chosen
+    string 'type;
+|};
+
+# One card of Today's briefing.
+public type HomeLayoutCard record {|
+    # Unique within the layout
+    string id;
+    # featured, material, recent, mustReads or journey
+    string 'type;
+    # Whether it is shown
+    boolean visible;
+    # small, wide or tall
+    string size;
+    # Small heading above the title
+    string eyebrow?;
+    # Title
+    string title?;
+    # A line or two of text
+    string text?;
+    # The page a featured card opens
+    string pagePath?;
+    # Words on the card's link
+    string linkLabel?;
+    # The material a material card opens
+    HomeLayoutMaterial material?;
+    # The picture on the card, one of the named scenes; chosen automatically when missing
+    string scene?;
+    # First day the card is shown, as YYYY-MM-DD; shown from the start when missing
+    string showFrom?;
+    # Last day the card is shown, as YYYY-MM-DD; shown with no end when missing
+    string showUntil?;
+|};
+
+# Which navigation pages get a quick-link tile on Home, besides the two that are always there.
+public type HomeLayoutQuick record {|
+    # Page paths, at most four
+    string[] extra;
+|};
+
+# What the Home page shows.
+public type HomeLayout record {|
+    # Layout format; 1 today
+    int 'version;
+    # Home's sections, in order
+    HomeLayoutSection[] sections;
+    # Quick links
+    HomeLayoutQuick quick;
+    # Today's briefing, in order
+    HomeLayoutCard[] today;
+|};
+
+# The published Home layout, with who published it and when.
+public type HomeLayoutResponse record {|
+    # The layout
+    HomeLayout layout;
+    # Email of the admin who published it
+    string publishedBy;
+    # When it was published
+    string publishedAt;
 |};

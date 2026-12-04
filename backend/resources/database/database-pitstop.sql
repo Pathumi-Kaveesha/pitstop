@@ -114,6 +114,58 @@ CREATE TABLE `smart_search_index_failure` (
   CONSTRAINT `smart_search_index_failure_ibfk_1` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`)
 );
 
+-- What the Sales Pitstop Home page shows, as published by an admin. Publishing replaces every row of these four tables
+-- in one transaction. Until something is published they are empty and Home shows its standard layout.
+CREATE TABLE IF NOT EXISTS `home_page_layout` (
+  `id` tinyint NOT NULL DEFAULT 1 COMMENT 'Always 1: there is one published layout',
+  `published_by` varchar(255) NOT NULL COMMENT 'Email of the admin who published it',
+  `published_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'When it was published',
+  PRIMARY KEY (`id`),
+  CONSTRAINT `home_page_layout_single_row` CHECK (`id` = 1)
+);
+
+-- The sections of Home, top to bottom
+CREATE TABLE IF NOT EXISTS `home_page_section` (
+  `sort_order` tinyint NOT NULL COMMENT 'Place on the page, from 0',
+  `section` enum('quick','today','feed','spotlight') NOT NULL COMMENT 'Which section',
+  `is_visible` tinyint(1) NOT NULL DEFAULT 1 COMMENT 'Whether it is shown',
+  PRIMARY KEY (`sort_order`),
+  UNIQUE KEY `home_page_section_unique` (`section`)
+);
+
+-- The pages that get a quick-link tile, besides My Board and Sales journeys
+CREATE TABLE IF NOT EXISTS `home_page_quick_link` (
+  `sort_order` tinyint NOT NULL COMMENT 'Place among the tiles, from 0',
+  `route_id` int DEFAULT NULL COMMENT 'The page the tile opens; it follows the page when moved or renamed',
+  `page_path` varchar(300) NOT NULL COMMENT 'Last known path of that page, used only when it can no longer be found by its id',
+  PRIMARY KEY (`sort_order`),
+  UNIQUE KEY `home_page_quick_link_unique` (`page_path`)
+);
+
+-- The cards of Today's briefing, in order
+CREATE TABLE IF NOT EXISTS `home_page_card` (
+  `sort_order` tinyint NOT NULL COMMENT 'Place in the briefing, from 0',
+  `card_id` varchar(64) NOT NULL COMMENT 'Identifies the card within the layout',
+  `card_type` enum('featured','material','recent','mustReads','journey') NOT NULL COMMENT 'featured opens a page, material opens a content, the rest fill themselves in',
+  `is_visible` tinyint(1) NOT NULL DEFAULT 1 COMMENT 'Whether it is switched on',
+  `size` enum('small','wide','tall') NOT NULL DEFAULT 'small' COMMENT 'How much room it takes',
+  `eyebrow` varchar(40) DEFAULT NULL COMMENT 'Small heading above the title',
+  `title` varchar(120) DEFAULT NULL COMMENT 'Title; the page or material name when empty',
+  `text` varchar(300) DEFAULT NULL COMMENT 'A line or two of text',
+  `link_label` varchar(40) DEFAULT NULL COMMENT 'Words on the card link',
+  `route_id` int DEFAULT NULL COMMENT 'The page a featured card opens; it follows the page when moved or renamed',
+  `page_path` varchar(300) DEFAULT NULL COMMENT 'Last known path of that page, used only when it can no longer be found by its id',
+  `scene` enum('sunset','formation','radar','deck','hud','climb','launch','break') DEFAULT NULL COMMENT 'Picture; chosen automatically when empty',
+  `show_from` date DEFAULT NULL COMMENT 'First day it is shown; from the start when empty',
+  `show_until` date DEFAULT NULL COMMENT 'Last day it is shown; no end when empty',
+  `material_content_id` int DEFAULT NULL COMMENT 'Content a material card opens',
+  `material_title` varchar(300) DEFAULT NULL COMMENT 'That content title when it was chosen',
+  `material_link` varchar(300) DEFAULT NULL COMMENT 'That content link when it was chosen',
+  `material_type` varchar(30) DEFAULT NULL COMMENT 'That content type when it was chosen',
+  PRIMARY KEY (`sort_order`),
+  UNIQUE KEY `home_page_card_unique` (`card_id`)
+);
+
 CREATE TABLE `user` (
     `user_id` int NOT NULL AUTO_INCREMENT COMMENT 'User ID',
     `email` varchar(50) UNIQUE NOT NULL COMMENT 'User email',
@@ -451,3 +503,14 @@ ALTER TABLE `user_activity_logs`
 ADD COLUMN `meta_page_route` VARCHAR(255) 
     GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.pageRoute'))) VIRTUAL,
 ADD INDEX `idx_meta_page_route` (`meta_page_route`);
+
+-- Contents an admin marked as must-reads. One row per content: removing the mark deletes the row. They show in
+-- Today's briefing on Home and on the page behind its "View all", newest mark first.
+CREATE TABLE IF NOT EXISTS `must_read_content` (
+  `content_id` int NOT NULL COMMENT 'The content marked as a must-read',
+  `marked_by` varchar(255) NOT NULL COMMENT 'Email of the admin who marked it',
+  `marked_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'When it was marked',
+  PRIMARY KEY (`content_id`),
+  KEY `must_read_content_marked_at` (`marked_at`),
+  CONSTRAINT `must_read_content_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
+);

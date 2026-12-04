@@ -436,6 +436,195 @@ type ViewedContentName record {|
     string description;
 |};
 
+# One content as the admin list shows it, with where it lives.
+public type AdminContentRow record {|
+    # Content ID
+    @sql:Column {name: "content_id"}
+    int contentId;
+    # Title
+    string? description;
+    # Link to the content
+    @sql:Column {name: "content_link"}
+    string? contentLink;
+    # Type of the content
+    @sql:Column {name: "content_type"}
+    string? contentType;
+    # Subtype of an external link
+    @sql:Column {name: "content_sub_type"}
+    string? contentSubtype;
+    # Comma separated tags
+    string? tags;
+    # Note shown with the content
+    string? note;
+    # Thumbnail address
+    string? thumbnail;
+    # Whether people can see it
+    @sql:Column {name: "is_visible"}
+    boolean isVisible;
+    # Whether it is a second copy of a content that is also somewhere else
+    @sql:Column {name: "is_reused"}
+    boolean isReused;
+    # When it was added
+    @sql:Column {name: "created_on"}
+    string? createdOn;
+    # Who added it
+    @sql:Column {name: "created_by"}
+    string? createdBy;
+    # When it was last verified
+    @sql:Column {name: "last_verified_on"}
+    string? lastVerifiedOn;
+    # Who last verified it
+    @sql:Column {name: "last_verified_by"}
+    string? lastVerifiedBy;
+    # The content's custom styling (its rich-text note), as the JSON text it is stored in
+    @sql:Column {name: "styling_info"}
+    string? stylingInfo;
+    # When an admin marked it as a must-read, nil when it is not one
+    @sql:Column {name: "must_read_since"}
+    string? mustReadSince;
+    # Section it sits in, if it is in one
+    @sql:Column {name: "section_id"}
+    int? sectionId;
+    # That section's title
+    @sql:Column {name: "section_title"}
+    string? sectionTitle;
+    # Page it belongs to
+    @sql:Column {name: "page_id"}
+    int? pageId;
+    # That page's name in the menu
+    @sql:Column {name: "page_name"}
+    string? pageName;
+    # That page's path
+    @sql:Column {name: "page_path"}
+    string? pagePath;
+|};
+
+# Counts for the admin list's filters.
+public type AdminContentCounts record {|
+    # Contents matching the search and area, whatever their status
+    int total;
+    # Of those, how many people can see
+    int published;
+    # Of those, how many are hidden
+    int hidden;
+    # Of the visible ones, how many were last verified over 30 days ago, or never
+    int toReview;
+    # Of those, how many are marked as must-reads
+    int mustReads;
+|};
+
+# One page of the admin list, with the counts.
+public type AdminContentPage record {|
+    # This page's contents
+    AdminContentRow[] items;
+    # How many contents match the filters
+    int total;
+    # Matching contents people can see, ignoring the status filter
+    int published;
+    # Matching contents that are hidden, ignoring the status filter
+    int hidden;
+    # Matching visible contents due for review, ignoring the status filter
+    int toReview;
+    # Matching contents marked as must-reads, ignoring the status filter
+    int mustReads;
+|};
+
+# What the admin list is filtered by.
+public type AdminContentFilter record {|
+    # Words to find in a title, a tag or an owner
+    string? search = ();
+    # "published", "hidden", "review" or "mustread"; all when empty
+    string? status = ();
+    # A page path, such as /products/api: its contents and those of every page under it
+    string? area = ();
+    # One content, to read its admin row
+    int? contentId = ();
+    # Page size
+    int 'limit = 15;
+    # Items to skip
+    int 'offset = 0;
+|};
+
+# Who published the Home layout, and when.
+public type HomeLayoutInfoRow record {|
+    # Who published it
+    @sql:Column {name: "published_by"}
+    string publishedBy;
+    # When
+    @sql:Column {name: "published_at"}
+    string publishedAt;
+|};
+
+# One stored section of the Home page.
+public type HomeSectionRow record {|
+    # Which section
+    string section;
+    # Whether it is shown
+    @sql:Column {name: "is_visible"}
+    boolean isVisible;
+|};
+
+# One stored quick-link page.
+public type HomeQuickLinkRow record {|
+    # Path of the page
+    @sql:Column {name: "page_path"}
+    string pagePath;
+|};
+
+# One stored card of Today's briefing.
+public type HomeCardRow record {|
+    # Identifies the card within the layout
+    @sql:Column {name: "card_id"}
+    string cardId;
+    # featured, material, recent, mustReads or journey
+    @sql:Column {name: "card_type"}
+    string cardType;
+    # Whether it is switched on
+    @sql:Column {name: "is_visible"}
+    boolean isVisible;
+    # small, wide or tall
+    string size;
+    # Small heading
+    string? eyebrow;
+    # Title
+    string? title;
+    # Text
+    string? text;
+    # Words on the link
+    @sql:Column {name: "link_label"}
+    string? linkLabel;
+    # Page a featured card opens
+    @sql:Column {name: "page_path"}
+    string? pagePath;
+    # Picture
+    string? scene;
+    # First day shown, YYYY-MM-DD
+    @sql:Column {name: "show_from"}
+    string? showFrom;
+    # Last day shown, YYYY-MM-DD
+    @sql:Column {name: "show_until"}
+    string? showUntil;
+    # Content a material card opens
+    @sql:Column {name: "material_content_id"}
+    int? materialContentId;
+    # Its title when chosen
+    @sql:Column {name: "material_title"}
+    string? materialTitle;
+    # Its link when chosen
+    @sql:Column {name: "material_link"}
+    string? materialLink;
+    # Its type when chosen
+    @sql:Column {name: "material_type"}
+    string? materialType;
+|};
+
+# The id of a content a user viewed.
+public type ViewedContentId record {|
+    # Content ID
+    @sql:Column {name: "content_id"}
+    int contentId;
+|};
+
 # One thing a user searched for or viewed.
 public type RecentActivityRow record {|
     # Event type, SEARCH or VIEW
@@ -521,7 +710,8 @@ public enum ContentQueryMode {
     TEXT = "text",
     TAGS = "tags",
     TAGS_AND_KEYWORDS = "tagsAndKeywords",
-    TRENDING = "trending"
+    TRENDING = "trending",
+    CONTENT_IDS = "contentIds"
 }
 
 # Content query parameters record.
@@ -538,6 +728,8 @@ public type ContentFilter record {|
     string[] keywords = [];
     # Array of trending  content descriptions 
     string[] trendingDescriptions = [];
+    # Content ids to return, for the CONTENT_IDS mode
+    int[] contentIds = [];
     # Pagination limit
     int 'limit = 10;
     # Pagination offset
@@ -1053,3 +1245,6 @@ public type RouteLoopError distinct error;
 
 # A move under a page that does not exist, is deleted, or has no path.
 public type InvalidRouteParentError distinct error;
+
+# A page whose address another live page already has.
+public type DuplicateRouteError distinct error;

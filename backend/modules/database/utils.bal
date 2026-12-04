@@ -21,6 +21,7 @@ import ballerina/lang.regexp;
 import ballerina/log;
 import ballerina/sql;
 import ballerina/time;
+import ballerina/url;
 
 # Build the database update query with dynamic attributes.
 #
@@ -210,8 +211,8 @@ public isolated function transformContentResponse(string? customContentTheme, st
     
     types:ContentResponse convertedContent = {...contentRest};
     
-    if customContentTheme is string {
-        types:CustomTheme convertedCustomContentTheme = check customContentTheme.fromJsonStringWithType();
+    if hasStoredTheme(customContentTheme) {
+        types:CustomTheme convertedCustomContentTheme = check (<string>customContentTheme).fromJsonStringWithType();
         convertedContent.customContentTheme = convertedCustomContentTheme;
     }
     
@@ -234,12 +235,20 @@ public isolated function transformSectionResponse(string? customSectionTheme, ty
     
     types:Section convertedSection = {...sectionRest};
     
-    if customSectionTheme is string {
-        types:CustomTheme convertedCustomSectionTheme = check customSectionTheme.fromJsonStringWithType();
+    if hasStoredTheme(customSectionTheme) {
+        types:CustomTheme convertedCustomSectionTheme = check (<string>customSectionTheme).fromJsonStringWithType();
         convertedSection.customSectionTheme = convertedCustomSectionTheme;
     }
     
     return convertedSection;
+}
+
+# Whether a stored look holds one. An empty value, or the text "null" that was once saved when none was given, does not.
+#
+# + theme - The stored text
+# + return - True when there is a look to read
+isolated function hasStoredTheme(string? theme) returns boolean {
+    return theme is string && theme.trim() != "" && theme.trim() != "null";
 }
 
 # Convert a PinnedContentResponse DB row into a ContentResponse.
@@ -737,6 +746,17 @@ isolated function buildUserEmailPredicate(string? userEmail) returns sql:Paramet
     return query;
 }
 
+# Constructs the parameterized SQL predicate that narrows content events to one content.
+#
+# + contentId - Optional content id
+# + return - Parameterized SQL query fragment
+isolated function buildContentIdPredicate(int? contentId) returns sql:ParameterizedQuery {
+    if contentId is () {
+        return ``;
+    }
+    return ` AND l.content_id = ${contentId}`;
+}
+
 # Constructs parameterized SQL predicates for single page route filtering.
 #
 # + pageRoute - Optional target page route string
@@ -757,9 +777,14 @@ isolated function buildPageRoutePredicate(string? pageRoute) returns sql:Paramet
             TRIM(r.route_path) = '/'
             OR TRIM(parent_r.route_path) = '/'
             OR l.meta_page_route = '/'
+            OR l.meta_page_route = ${FLIGHT_DECK_HOME_ADDRESS}
             OR (l.meta_page_route IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.path')) = '/')
         )`;
     }
+
+    string|error encodedRoute = url:encode(cleanRoute, "UTF-8");
+    string pageAddress = FLIGHT_DECK_PAGE_ADDRESS_PREFIX + (encodedRoute is string ? encodedRoute : re `/`.replaceAll(cleanRoute, "%2F"));
+    string childAddressStart = pageAddress + "%2F";
 
     return ` AND (
         LOWER(TRIM(r.route_path)) = LOWER(TRIM(${cleanRoute}))
@@ -768,6 +793,8 @@ isolated function buildPageRoutePredicate(string? pageRoute) returns sql:Paramet
         OR LOWER(TRIM(parent_r.route_path)) LIKE CONCAT(LOWER(TRIM(${cleanRoute})), '/%')
         OR l.meta_page_route = ${cleanRoute}
         OR l.meta_page_route LIKE CONCAT(${cleanRoute}, '/%')
+        OR l.meta_page_route = ${pageAddress}
+        OR LEFT(l.meta_page_route, ${childAddressStart.length()}) = ${childAddressStart}
         OR (l.meta_page_route IS NULL AND (
             JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.path')) = ${cleanRoute}
             OR JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.path')) LIKE CONCAT(${cleanRoute}, '/%')
@@ -817,4 +844,19 @@ isolated function parseStringArray(json jsonVal) returns string[] {
 isolated function parseVisitorDetails(json jsonVal) returns types:VisitorUser[] {
     types:VisitorUser[]|error parsed = jsonVal.cloneWithType();
     return parsed is types:VisitorUser[] ? parsed : [];
+}
+
+# Puts a backslash before each character a LIKE pattern would treat as special, so the text is matched as typed.
+#
+# + text - Text to match as it is
+# + return - The text, safe to put between % in a LIKE pattern that uses a backslash as its escape
+isolated function escapeLikeText(string text) returns string {
+    string result = "";
+    foreach string:Char c in text {
+        if c == "\\" || c == "%" || c == "_" {
+            result += "\\";
+        }
+        result += c;
+    }
+    return result;
 }

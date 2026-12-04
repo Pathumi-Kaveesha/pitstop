@@ -83,3 +83,5 @@ export const ROUTE_ID_SMART_SEARCH_BACKFILL = -9;
 
 // Smart Search is off unless IS_SMART_SEARCH_ENABLED=true is set in config.js.
 export const IS_SMART_SEARCH_ENABLED = window.config?.IS_SMART_SEARCH_ENABLED === true;
+
+export const ONE_APP_URL = typeof window.config?.ONE_APP_URL === "string" ? window.config.ONE_APP_URL.trim() : "";

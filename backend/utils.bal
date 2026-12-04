@@ -19,6 +19,8 @@ import pitstop.types;
 
 import ballerina/cache;
 import ballerina/log;
+import ballerina/url;
+import ballerina/time;
 
 final cache:Cache emailValidationCache = new ({
     capacity: 500,
@@ -154,4 +156,152 @@ public function validateMentionedEmailExists(string email) returns boolean|error
         log:printWarn("Error occurred while updating the cache", cacheErr);
     }
     return exists;
+}
+
+
+# Whether a text is empty or no longer than a limit.
+#
+# + text - The text, when there is one
+# + max - The longest it may be
+# + return - True when it is fine
+isolated function textFits(string? text, int max) returns boolean => text is () || text.length() <= max;
+
+# Whether a page path is one a layout may point to: a plain path from the root, with no spaces, query or fragment.
+#
+# + path - The path
+# + return - True when it is a plain page path
+isolated function isPagePath(string path) returns boolean {
+    if !path.startsWith("/") || path.startsWith("//") || path.length() > MAX_HOME_PATH_LENGTH {
+        return false;
+    }
+    foreach string:Char c in path {
+        if c == "\\" || c == "?" || c == "#" || c == " " || c == "\t" || c == "\n" || c == "\r" {
+            return false;
+        }
+    }
+    return true;
+}
+
+# Whether a text is a real calendar day written as YYYY-MM-DD.
+#
+# + day - The text
+# + return - True when it is a valid date
+isolated function isCalendarDay(string day) returns boolean {
+    if day.length() != 10 || day[4] != "-" || day[7] != "-" {
+        return false;
+    }
+    string[] parts = [day.substring(0, 4), day.substring(5, 7), day.substring(8, 10)];
+    foreach string part in parts {
+        // int:fromString also accepts a leading sign, which is not a day written YYYY-MM-DD.
+        foreach string:Char c in part {
+            if c < "0" || c > "9" {
+                return false;
+            }
+        }
+    }
+    int|error year = int:fromString(parts[0]);
+    int|error month = int:fromString(parts[1]);
+    int|error dayOfMonth = int:fromString(parts[2]);
+    if year is error || month is error || dayOfMonth is error {
+        return false;
+    }
+    return time:dateValidate({year, month, day: dayOfMonth}) is ();
+}
+
+# Check a Home layout before it is published.
+#
+# + layout - The layout an admin sent
+# + return - What is wrong with it, or nil when it can be saved
+public isolated function validateHomeLayout(types:HomeLayout layout) returns string? {
+    if layout.'version != HOME_LAYOUT_VERSION {
+        return "This layout format isn't supported.";
+    }
+    string[] seenSections = [];
+    foreach types:HomeLayoutSection section in layout.sections {
+        if HOME_SECTION_IDS.indexOf(section.id) is () || seenSections.indexOf(section.id) !is () {
+            return "A Home section is unknown or listed twice.";
+        }
+        seenSections.push(section.id);
+    }
+    if layout.quick.extra.length() > MAX_HOME_QUICK_EXTRA {
+        return "At most four quick links can be added.";
+    }
+    string[] seenPaths = [];
+    foreach string path in layout.quick.extra {
+        if !isPagePath(path) || seenPaths.indexOf(path.toLowerAscii()) !is () {
+            return "A quick link isn't a page, or is listed twice.";
+        }
+        seenPaths.push(path.toLowerAscii());
+    }
+    if layout.today.length() > MAX_HOME_CARDS {
+        return string `Today's briefing can have at most ${MAX_HOME_CARDS} cards.`;
+    }
+    string[] seenCards = [];
+    foreach types:HomeLayoutCard card in layout.today {
+        if card.id.trim() == "" || card.id.length() > MAX_HOME_CARD_ID_LENGTH || seenCards.indexOf(card.id.trim().toLowerAscii()) !is () {
+            return "A card has no id, or two cards share one.";
+        }
+        seenCards.push(card.id.trim().toLowerAscii());
+        if HOME_CARD_TYPES.indexOf(card.'type) is () || HOME_CARD_SIZES.indexOf(card.size) is () {
+            return "A card has an unknown type or size.";
+        }
+        if !textFits(card.eyebrow, MAX_HOME_CARD_EYEBROW_LENGTH) || !textFits(card.title, MAX_HOME_CARD_TITLE_LENGTH) || !textFits(card.text, MAX_HOME_CARD_TEXT_LENGTH) || !textFits(card.linkLabel, MAX_HOME_CARD_LINK_LABEL_LENGTH) {
+            return "A card's text is too long.";
+        }
+        string? pagePath = card.pagePath;
+        if pagePath is string && !isPagePath(pagePath) {
+            return "A card points at something that isn't a page.";
+        }
+        if card.'type == "featured" && pagePath is () {
+            return "A page card needs a page to open.";
+        }
+        if card.'type == "material" && card.material is () {
+            return "A material card needs a material to open.";
+        }
+        string? scene = card.scene;
+        if scene is string && HOME_CARD_SCENES.indexOf(scene) is () {
+            return "A card has an unknown picture.";
+        }
+        string? showFrom = card.showFrom;
+        string? showUntil = card.showUntil;
+        if (showFrom is string && !isCalendarDay(showFrom)) || (showUntil is string && !isCalendarDay(showUntil)) {
+            return "A card's dates must be real days, written like 2026-11-30.";
+        }
+        // Dates written YYYY-MM-DD sort in date order, so comparing the text compares the days.
+        if showFrom is string && showUntil is string && showUntil < showFrom {
+            return "A card can't stop showing before it starts.";
+        }
+        types:HomeLayoutMaterial? material = card.material;
+        if material is types:HomeLayoutMaterial {
+            if material.link.length() > MAX_HOME_MATERIAL_LINK_LENGTH || !material.link.startsWith("https://") || material.title.length() > MAX_HOME_MATERIAL_TITLE_LENGTH || material.'type.length() > MAX_HOME_MATERIAL_TYPE_LENGTH {
+                return "A card's material is not valid.";
+            }
+        }
+    }
+    return ();
+}
+
+# The link to one content in the notification emails: this app's page, or the content's page in Flight Deck when the One App's address is set.
+#
+# + baseUrl - This app's own address
+# + oneAppUrl - The One App's address, or empty
+# + routePath - The page the content is on, such as /products
+# + sectionId - The section it is in
+# + contentId - The content
+# + return - The address to put in the email
+isolated function contentLink(string baseUrl, string oneAppUrl, string routePath, int sectionId, int contentId) returns string {
+    string trimmed = oneAppUrl.trim();
+    if trimmed == "" {
+        return string `${baseUrl}${routePath}?sectionId=${sectionId}&contentId=${contentId}`;
+    }
+    string base = trimmed;
+    while base.endsWith("/") {
+        base = base.substring(0, base.length() - 1);
+    }
+    string|error encoded = url:encode(routePath, "UTF-8");
+    if encoded is error {
+        // A path that can't be written into an address can't be linked to in the new app: this app's own link still works.
+        return string `${baseUrl}${routePath}?sectionId=${sectionId}&contentId=${contentId}`;
+    }
+    return string `${base}/sales/flight-deck/library/page?path=${encoded}&sectionId=${sectionId}&contentId=${contentId}`;
 }
