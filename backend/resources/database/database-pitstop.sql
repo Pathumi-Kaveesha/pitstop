@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS `home_page_section` (
 -- The pages that get a quick-link tile, besides My Board and Sales journeys
 CREATE TABLE IF NOT EXISTS `home_page_quick_link` (
   `sort_order` tinyint NOT NULL COMMENT 'Place among the tiles, from 0',
-  `page_path` varchar(300) NOT NULL COMMENT 'Path of the page the tile opens',
+  `route_id` int DEFAULT NULL COMMENT 'The page the tile opens; it follows the page when moved or renamed',
+  `page_path` varchar(300) NOT NULL COMMENT 'Last known path of that page, used only when it can no longer be found by its id',
   PRIMARY KEY (`sort_order`),
   UNIQUE KEY `home_page_quick_link_unique` (`page_path`)
 );
@@ -152,7 +153,8 @@ CREATE TABLE IF NOT EXISTS `home_page_card` (
   `title` varchar(120) DEFAULT NULL COMMENT 'Title; the page or material name when empty',
   `text` varchar(300) DEFAULT NULL COMMENT 'A line or two of text',
   `link_label` varchar(40) DEFAULT NULL COMMENT 'Words on the card link',
-  `page_path` varchar(300) DEFAULT NULL COMMENT 'Page a featured card opens',
+  `route_id` int DEFAULT NULL COMMENT 'The page a featured card opens; it follows the page when moved or renamed',
+  `page_path` varchar(300) DEFAULT NULL COMMENT 'Last known path of that page, used only when it can no longer be found by its id',
   `scene` enum('sunset','formation','radar','deck','hud','climb','launch','break') DEFAULT NULL COMMENT 'Picture; chosen automatically when empty',
   `show_from` date DEFAULT NULL COMMENT 'First day it is shown; from the start when empty',
   `show_until` date DEFAULT NULL COMMENT 'Last day it is shown; no end when empty',
@@ -512,10 +514,3 @@ CREATE TABLE IF NOT EXISTS `must_read_content` (
   KEY `must_read_content_marked_at` (`marked_at`),
   CONSTRAINT `must_read_content_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
 );
-
--- A quick link or card follows the page itself, not its address, so moving or renaming a page keeps it working.
--- page_path stays as the last known address, used only when the page can no longer be found by its id.
-ALTER TABLE home_page_quick_link ADD COLUMN `route_id` int DEFAULT NULL COMMENT 'The page the tile opens';
-ALTER TABLE home_page_card ADD COLUMN `route_id` int DEFAULT NULL COMMENT 'The page a featured card opens';
-UPDATE home_page_quick_link q SET q.route_id = (SELECT r.route_id FROM route r WHERE r.route_path = q.page_path AND r.is_deleted = false LIMIT 1) WHERE q.sort_order >= 0;
-UPDATE home_page_card c SET c.route_id = (SELECT r.route_id FROM route r WHERE r.route_path = c.page_path AND r.is_deleted = false LIMIT 1) WHERE c.sort_order >= 0 AND c.page_path IS NOT NULL;
