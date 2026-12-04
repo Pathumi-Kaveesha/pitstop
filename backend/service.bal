@@ -1690,19 +1690,10 @@ service http:InterceptableService / on new http:Listener(9090) {
             log:printError(constants:INVALID_URL_ERROR, thumbnail = thumbnail);
             return http:BAD_REQUEST;
         }
-        string? newPath = updateRoutePayload.routePath;
-        if newPath is string {
-            boolean|error taken = database:isPathTakenByOther(newPath, routeId);
-            if taken is error {
-                string customError = "Error while checking the page address";
-                log:printError(customError, taken);
-                return <http:InternalServerError>{body: customError};
-            }
-            if taken {
-                return <http:BadRequest>{body: {message: "A page with that name already exists here."}};
-            }
-        }
         int|error? route = database:updateRoute(routeId, updateRoutePayload);
+        if route is database:DuplicateRouteError {
+            return <http:BadRequest>{body: {message: route.message()}};
+        }
         if route is error || route is () {
             string customError = "Error while updating route";
             log:printError(customError, route);

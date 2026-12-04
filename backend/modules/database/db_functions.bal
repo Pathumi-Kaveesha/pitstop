@@ -724,25 +724,37 @@ public isolated function updateRoute(int routeId, types:UpdateRoutePayload updat
     int totalAffectedRows = 0;
 
     transaction {
-        if updateRoutePayload.routePath is string {
-            sql:ExecutionResult childResult = check dbClient->execute(
-                updateChildRoutePathsQuery(routeId, <string>updateRoutePayload.routePath)
-            );
-            int? childRows = childResult.affectedRowCount;
-            if childRows is int {
-                totalAffectedRows += childRows;
+        error? refusal = ();
+        string? newPath = updateRoutePayload.routePath;
+        if newPath is string {
+            check lockRouteTree();
+            if check isPathTakenByOther(newPath, routeId) {
+                refusal = error DuplicateRouteError("A page with that name already exists here.");
+            } else {
+                sql:ExecutionResult childResult = check dbClient->execute(updateChildRoutePathsQuery(routeId, newPath));
+                int? childRows = childResult.affectedRowCount;
+                if childRows is int {
+                    totalAffectedRows += childRows;
+                }
             }
         }
 
-        foreach sql:ParameterizedQuery query in queries {
-            sql:ExecutionResult result = check dbClient->execute(query);
-            int? rowCount = result.affectedRowCount;
+        if refusal is () {
+            foreach sql:ParameterizedQuery query in queries {
+                sql:ExecutionResult result = check dbClient->execute(query);
+                int? rowCount = result.affectedRowCount;
 
-            if rowCount is int {
-                totalAffectedRows += rowCount;
+                if rowCount is int {
+                    totalAffectedRows += rowCount;
+                }
             }
         }
-        check commit;
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
     }
 
     return totalAffectedRows;
