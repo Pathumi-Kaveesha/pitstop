@@ -41,6 +41,8 @@ export default function Layout() {
   const common = useAppSelector((state: RootState) => state.common);
   const userInfo = useSelector(selectUserInfo);
   const prevPathnameRef = useRef<string>("");
+  // Read while rendering, before the effect below clears it.
+  const savedAddress = useRef<string | null>(localStorage.getItem("hris-app-redirect-url"));
 
   const route = useAppSelector((state: RootState) => state.route);
   const location = useLocation();
@@ -66,8 +68,6 @@ export default function Layout() {
   const theme = useTheme();
 
   const [userConsent, setUserConsent] = useState<boolean>(true);
-  // Read before the effect below clears it.
-  const savedAddress = useRef<string | null>(localStorage.getItem("hris-app-redirect-url"));
 
   useEffect(() => {
     if (prevPathnameRef.current !== location.pathname) {
