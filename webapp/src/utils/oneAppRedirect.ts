@@ -85,10 +85,10 @@ export function oneAppAddressFor(input: OneAppRedirectInput): string | null {
   return `${base}/sales/flight-deck/library/page?${out.toString()}`;
 }
 
-/** True while Pitstop is passing through home on its way to the page saved before sign-in. */
+/** True only while Pitstop is still on home on its way to the page saved before sign-in; any other page ends the wait. */
 export function isPassingThrough(saved: string | null, pathname: string): boolean {
   if (!saved) return false;
   const wanted = saved.split(/[?#]/)[0] || "/";
   const normal = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
-  return normal(wanted) !== normal(pathname);
+  return normal(pathname) === "/" && normal(wanted) !== "/";
 }
