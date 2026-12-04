@@ -1690,6 +1690,14 @@ service http:InterceptableService / on new http:Listener(9090) {
             log:printError(constants:INVALID_URL_ERROR, thumbnail = thumbnail);
             return http:BAD_REQUEST;
         }
+        string? newLabel = updateRoutePayload.label;
+        string? newPath = updateRoutePayload.routePath;
+        if (newLabel is string) != (newPath is string) {
+            return <http:BadRequest>{body: {message: "Send the page name and its address together."}};
+        }
+        if newLabel is string && newPath is string && !newPath.endsWith(string `/${newLabel}`) {
+            return <http:BadRequest>{body: {message: "The address must end with the page name."}};
+        }
         int|error? route = database:updateRoute(routeId, updateRoutePayload);
         if route is database:DuplicateRouteError {
             return <http:BadRequest>{body: {message: route.message()}};
