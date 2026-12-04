@@ -39,6 +39,8 @@ public isolated function addRoutePath(RoutePayload route) returns error? {
         error? refusal = ();
         if !check isLiveRoute(route.parentId) {
             refusal = error InvalidRouteParentError("That page can't be used as a parent.");
+        } else if check isChildPathTaken(route.parentId, route.label) {
+            refusal = error DuplicateRouteError("A page with that name already exists here.");
         } else {
             sql:ExecutionResult created = check dbClient->execute(addRoutePathQuery(route));
             int|string? newId = created.lastInsertId;
@@ -54,6 +56,26 @@ public isolated function addRoutePath(RoutePayload route) returns error? {
             check commit;
         }
     }
+}
+
+# Whether a new page named `label` under the parent would get an address a live page already has.
+#
+# + parentId - The parent page
+# + label - The new page's last address part
+# + return - True if it is taken, or an error
+isolated function isChildPathTaken(int parentId, string label) returns boolean|error {
+    int matches = check dbClient->queryRow(childPathTakenQuery(parentId, label));
+    return matches > 0;
+}
+
+# Whether a live page other than the given one already has the address.
+#
+# + path - The address
+# + exceptRouteId - The page being given the address
+# + return - True if it is taken, or an error
+public isolated function isPathTakenByOther(string path, int exceptRouteId) returns boolean|error {
+    int matches = check dbClient->queryRow(pathTakenByOtherQuery(path, exceptRouteId));
+    return matches > 0;
 }
 
 # Whether a route exists and is not deleted.
@@ -477,6 +499,24 @@ public isolated function getPeakActivityMetrics(types:AnalyticsFilter filter) re
     return metrics;
 }
 
+# Fetch the content views of every hour of every weekday directly from the database, for the activity heat map.
+#
+# + filter - Applied time range, region, user email, page route and timezone filters
+# + return - Array of ActivityHeatmapCell records or database error
+public isolated function getActivityHeatmapMetrics(types:AnalyticsFilter filter) returns types:ActivityHeatmapCell[]|error {
+    stream<types:ActivityHeatmapCell, sql:Error?> cellStream = dbClient->query(getActivityHeatmapQuery(filter));
+    types:ActivityHeatmapCell[]|error cells = from var item in cellStream select item;
+    error? closeErr = cellStream.close();
+    if cells is error {
+        return cells;
+    }
+    if closeErr is error {
+        return closeErr;
+    }
+
+    return cells;
+}
+
 # Fetch Top Search Terms directly from the database.
 #
 # + filter - Applied time range, region, and user email filters
@@ -493,6 +533,45 @@ public isolated function getTopSearchesMetrics(types:AnalyticsFilter filter) ret
     }
     
     return metrics;
+}
+
+# Retrieves only the headline totals of the analytics summary.
+#
+# + filter - Analytics filter parameters
+# + return - Platform-wide totals or database error
+public isolated function getAnalyticsTotals(types:AnalyticsFilter filter) returns types:AnalyticsTotals|error {
+    stream<DbAnalyticsTotals, sql:Error?> totalsStream = dbClient->query(getAnalyticsTotalsQuery(filter));
+    DbAnalyticsTotals[] totalsList = [];
+
+    check from DbAnalyticsTotals row in totalsStream
+        do {
+            totalsList.push(row);
+        };
+
+    error? closeErr = totalsStream.close();
+    if closeErr is error {
+        return closeErr;
+    }
+
+    if totalsList.length() == 0 {
+        return {
+            totalViews: 0,
+            totalUniqueViews: 0,
+            totalUniqueVisitorDetails: [],
+            totalTimeSpentSeconds: 0,
+            totalEngagements: 0,
+            avgActionsPerVisit: 0.0d
+        };
+    }
+    DbAnalyticsTotals totals = totalsList[0];
+    return {
+        totalViews: totals.totalViews,
+        totalUniqueViews: totals.totalUniqueViews,
+        totalUniqueVisitorDetails: parseVisitorDetails(totals.totalUniqueVisitorDetails),
+        totalTimeSpentSeconds: totals.totalTimeSpentSeconds,
+        totalEngagements: totals.totalEngagements,
+        avgActionsPerVisit: totals.avgActionsPerVisit
+    };
 }
 
 # Retrieves comprehensive platform analytics summary by aggregating overall metrics.
@@ -703,9 +782,8 @@ public isolated function getPageDetails(string routePath) returns types:PageResp
     PageResponse {customPageTheme, routeId, ...pageRest} = result;
     types:CustomTheme? convertedTheme = ();
 
-    if customPageTheme is () {
-    } else {
-        types:CustomTheme convertedCustomPageTheme = check customPageTheme.fromJsonStringWithType();
+    if hasStoredTheme(customPageTheme) {
+        types:CustomTheme convertedCustomPageTheme = check (<string>customPageTheme).fromJsonStringWithType();
         convertedTheme = convertedCustomPageTheme;
     }
 
@@ -1024,6 +1102,10 @@ public isolated function reparentRoutes(types:ReParentRoutesPayload payload) ret
                     refusal = error RouteLoopError("A page can't be moved under itself or one of its own sub-pages.");
                     break;
                 }
+                if check isMoveTargetTaken(payload.newParentId, routeId) {
+                    refusal = error DuplicateRouteError("A page with that name already exists there.");
+                    break;
+                }
                 _ = check dbClient->execute(reparentRoutesQuery(payload.newParentId, routeId));
             }
         }
@@ -1034,6 +1116,16 @@ public isolated function reparentRoutes(types:ReParentRoutesPayload payload) ret
             check commit;
         }
     }
+}
+
+# Whether moving a page under the given parent would give it an address another live page already has.
+#
+# + newParentId - The page it would be moved under
+# + routeId - The page being moved
+# + return - True if it is taken, or an error
+isolated function isMoveTargetTaken(int newParentId, int routeId) returns boolean|error {
+    int matches = check dbClient->queryRow(movePathTakenQuery(newParentId, routeId));
+    return matches > 0;
 }
 
 # Makes this transaction the only page move or page delete running, until it ends.
@@ -1408,6 +1500,195 @@ public isolated function getRecentActivity(string userEmail, int lookbackDays, i
 
     return from RecentActivityRow row in resultStream
         select row;
+}
+
+# Get the contents a user last opened and verified viewing, newest first, each once.
+#
+# + userEmail - User email
+# + 'limit - Maximum number of contents to return
+# + return - Recently viewed contents or error
+public isolated function getRecentlyViewedContents(string userEmail, int 'limit)
+    returns types:ContentResponse[]|error {
+
+    stream<ViewedContentId, sql:Error?> idStream =
+        dbClient->query(getRecentVerifiedViewIdsQuery(userEmail.trim().toLowerAscii(), 'limit));
+    int[] ids = check from ViewedContentId row in idStream
+        select row.contentId;
+    if ids.length() == 0 {
+        return [];
+    }
+
+    return contentsInOrder(userEmail, ids);
+}
+
+# Load the given contents with their likes and comments, in the order of the given ids. Ids with no visible content are skipped.
+#
+# + userEmail - User email, for the user's own likes
+# + ids - Content ids, in the order wanted
+# + return - The contents in that order, or error
+isolated function contentsInOrder(string userEmail, int[] ids) returns types:ContentResponse[]|error {
+    ContentFilter filter = {userEmail, mode: CONTENT_IDS, contentIds: ids, 'limit: ids.length(), 'offset: 0};
+    map<types:ContentResponse> byId = {};
+    stream<ContentResponse, sql:Error?> resultStream = dbClient->query(searchContentsQuery(filter));
+    check from ContentResponse {customContentTheme, tags, ...rest} in resultStream
+        do {
+            types:ContentResponse item = check transformContentResponse(customContentTheme, tags, {...rest});
+            byId[item.contentId.toString()] = item;
+        };
+
+    // The contents come back in the order they were added; the caller's order is what matters.
+    types:ContentResponse[] ordered = [];
+    foreach int id in ids {
+        types:ContentResponse? item = byId[id.toString()];
+        if item is types:ContentResponse {
+            ordered.push(item);
+        }
+    }
+    return ordered;
+}
+
+# Get the must-read contents, the most recently marked first.
+#
+# + userEmail - User email, for the user's own likes
+# + 'limit - Maximum number of contents to return
+# + 'offset - Number of contents to skip
+# + return - The must-read contents or error
+public isolated function getMustReadContents(string userEmail, int 'limit, int 'offset)
+    returns types:ContentResponse[]|error {
+
+    stream<ViewedContentId, sql:Error?> idStream = dbClient->query(getMustReadIdsQuery('limit, 'offset));
+    int[] ids = check from ViewedContentId row in idStream
+        select row.contentId;
+    if ids.length() == 0 {
+        return [];
+    }
+    return contentsInOrder(userEmail, ids);
+}
+
+# Mark a content as a must-read, or take it off.
+#
+# + contentId - Content ID
+# + mark - True to mark, false to take off
+# + adminEmail - Email of the admin
+# + return - Error if it could not be saved
+public isolated function setMustRead(int contentId, boolean mark, string adminEmail) returns error? {
+    _ = check dbClient->execute(mark ? markMustReadQuery(contentId, adminEmail) : unmarkMustReadQuery(contentId));
+}
+
+# Get one page of every content for the admin list, with the counts its filters need.
+#
+# + filter - What to find, and which page
+# + return - The page and counts, or error
+public isolated function getAdminContents(AdminContentFilter filter) returns AdminContentPage|error {
+    AdminContentCounts counts = check dbClient->queryRow(getAdminContentCountsQuery(filter));
+    stream<AdminContentRow, sql:Error?> rows = dbClient->query(getAdminContentsQuery(filter));
+    AdminContentRow[] items = check from AdminContentRow row in rows
+        select row;
+    string? status = filter.status;
+    int total = status == "published" ? counts.published : status == "hidden" ? counts.hidden : status == "review" ? counts.toReview : status == "mustread" ? counts.mustReads : counts.total;
+    return {items, total, published: counts.published, hidden: counts.hidden, toReview: counts.toReview, mustReads: counts.mustReads};
+}
+
+# Get the published Home layout, put together from its tables in one consistent read.
+#
+# + return - The layout, nil when none was published yet, or error
+public isolated function getHomeLayout() returns types:HomeLayoutResponse|error? {
+    types:HomeLayoutResponse? found = ();
+    transaction {
+        HomeLayoutInfoRow|error info = dbClient->queryRow(getHomeLayoutInfoQuery());
+        if info is sql:NoRowsError {
+            check commit;
+        } else {
+            HomeLayoutInfoRow published = check info;
+            stream<HomeSectionRow, sql:Error?> sectionStream = dbClient->query(getHomeSectionsQuery());
+            types:HomeLayoutSection[] sections = check from HomeSectionRow row in sectionStream
+                select {id: row.section, visible: row.isVisible};
+            stream<HomeQuickLinkRow, sql:Error?> quickStream = dbClient->query(getHomeQuickLinksQuery());
+            string[] extra = check from HomeQuickLinkRow row in quickStream
+                select row.pagePath;
+            stream<HomeCardRow, sql:Error?> cardStream = dbClient->query(getHomeCardsQuery());
+            types:HomeLayoutCard[] cards = check from HomeCardRow row in cardStream
+                select homeCardFromRow(row);
+            found = {
+                layout: {'version: 1, sections, quick: {extra}, today: cards},
+                publishedBy: published.publishedBy,
+                publishedAt: published.publishedAt
+            };
+            check commit;
+        }
+    }
+    return found;
+}
+
+# Turn a stored card into the shape the app uses: a field with nothing in it is left out.
+#
+# + row - The stored card
+# + return - The card
+isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard {
+    types:HomeLayoutCard card = {id: row.cardId, 'type: row.cardType, visible: row.isVisible, size: row.size};
+    string? eyebrow = row.eyebrow;
+    if eyebrow is string {
+        card.eyebrow = eyebrow;
+    }
+    string? title = row.title;
+    if title is string {
+        card.title = title;
+    }
+    string? text = row.text;
+    if text is string {
+        card.text = text;
+    }
+    string? linkLabel = row.linkLabel;
+    if linkLabel is string {
+        card.linkLabel = linkLabel;
+    }
+    string? pagePath = row.pagePath;
+    if pagePath is string {
+        card.pagePath = pagePath;
+    }
+    string? scene = row.scene;
+    if scene is string {
+        card.scene = scene;
+    }
+    string? showFrom = row.showFrom;
+    if showFrom is string {
+        card.showFrom = showFrom;
+    }
+    string? showUntil = row.showUntil;
+    if showUntil is string {
+        card.showUntil = showUntil;
+    }
+    int? contentId = row.materialContentId;
+    string? materialTitle = row.materialTitle;
+    string? materialLink = row.materialLink;
+    if contentId is int && materialTitle is string && materialLink is string {
+        card.material = {contentId, title: materialTitle, link: materialLink, 'type: row.materialType ?: ""};
+    }
+    return card;
+}
+
+# Publish the Home layout: every stored section, quick link and card is replaced by the new ones, together or not at all.
+#
+# + layout - The layout to publish
+# + publishedBy - Email of the admin publishing it
+# + return - Error or nil
+public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy) returns error? {
+    transaction {
+        _ = check dbClient->execute(`DELETE FROM home_page_section`);
+        _ = check dbClient->execute(`DELETE FROM home_page_quick_link`);
+        _ = check dbClient->execute(`DELETE FROM home_page_card`);
+        foreach int i in 0 ..< layout.sections.length() {
+            _ = check dbClient->execute(insertHomeSectionQuery(i, layout.sections[i]));
+        }
+        foreach int i in 0 ..< layout.quick.extra.length() {
+            _ = check dbClient->execute(insertHomeQuickLinkQuery(i, layout.quick.extra[i]));
+        }
+        foreach int i in 0 ..< layout.today.length() {
+            _ = check dbClient->execute(insertHomeCardQuery(i, layout.today[i]));
+        }
+        _ = check dbClient->execute(saveHomeLayoutInfoQuery(publishedBy));
+        check commit;
+    }
 }
 
 # Get all customer testimonials (admin view).

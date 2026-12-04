@@ -33,6 +33,9 @@ configurable int suggestedContentsThreshold = 4;
 
 configurable string frontendBaseUrl = ?;
 
+// When set, email links to a content go to that content in Flight Deck; while empty they use this app's own address.
+configurable string oneAppBaseUrl = "";
+
 configurable string appName = ?;
 
 configurable types:AppInfo appInfo = {
@@ -274,8 +277,8 @@ service http:InterceptableService / on new http:Listener(9090) {
         requestPageData.label = replaceSpacesWithHyphens(requestPageData.label);
 
         error? result = database:addRoutePath({...requestPageData, menuItem});
-        if result is database:InvalidRouteParentError {
-            log:printWarn("Refused to create a page under an unusable parent", result);
+        if result is database:InvalidRouteParentError|database:DuplicateRouteError {
+            log:printWarn("Refused to create a page", result);
             return <http:BadRequest>{
                 body: {
                     message: result.message()
@@ -382,7 +385,9 @@ service http:InterceptableService / on new http:Listener(9090) {
 
         if isContentExistsResult is boolean && isContentExistsResult {
             log:printError(constants:CONTENT_ALREADY_EXISTS_ERROR);
-            return http:CONFLICT;
+            return <http:Conflict>{
+                body: constants:CONTENT_ALREADY_EXISTS_ERROR
+            };
         }
 
         if smartsearch:isSmartSearchEnabled() && smartsearch:requiresTranscript(contentPayload.contentType, contentPayload.contentSubtype) {
@@ -579,8 +584,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                     "COMMENT": commentPayload.comment,
                     "USER_EMAIL": userEmail,
                     "CONTENT_NAME": contentResponse.description,
-                    "SHAREABLE_LINK": string `${frontendBaseUrl}${contentResponse.routePath}?sectionId=${
-                    contentResponse.sectionId}&contentId=${commentPayload.contentId}`
+                    "SHAREABLE_LINK": contentLink(frontendBaseUrl, oneAppBaseUrl, contentResponse.routePath, contentResponse.sectionId, commentPayload.contentId)
                 }
         );
 
@@ -613,8 +617,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                         "COMMENTER_NAME": string `${employeeInfo.firstName} ${employeeInfo.lastName}`,
                         "CONTENT_NAME": contentResponse.description,
                         "COMMENT": commentPayload.comment,
-                        "SHAREABLE_LINK": string `${frontendBaseUrl}${contentResponse.routePath}?sectionId=${
-                        contentResponse.sectionId}&contentId=${commentPayload.contentId}`
+                        "SHAREABLE_LINK": contentLink(frontendBaseUrl, oneAppBaseUrl, contentResponse.routePath, contentResponse.sectionId, commentPayload.contentId)
                     }
             );
 
@@ -773,6 +776,52 @@ service http:InterceptableService / on new http:Listener(9090) {
         return summary;
     }
 
+    # Headline analytics totals only: views, unique visitors, time spent, actions and actions per visit.
+    #
+    # + ctx - Request context
+    # + startDate - Optional start date filter (YYYY-MM-DD)
+    # + endDate - Optional end date filter (YYYY-MM-DD)
+    # + region - Optional region/team filter
+    # + team - Optional team (department) filter, e.g. SALES
+    # + userEmail - Optional individual user email filter
+    # + pageRoute - Optional parent or sub-page route filter (e.g. /channel-sales)
+    # + timezoneOffsetMinutes - Optional timezone offset in minutes from UTC
+    # + return - AnalyticsTotals record, 403 Forbidden, or 500 Internal Server Error
+    resource function get analytics/summary/totals(
+        http:RequestContext ctx,
+        string? startDate,
+        string? endDate,
+        string? region,
+        string? team,
+        string? userEmail,
+        string? pageRoute,
+        int? timezoneOffsetMinutes
+    ) returns types:AnalyticsTotals|http:Forbidden|http:InternalServerError {
+
+        http:Forbidden|http:InternalServerError? authError = authorization:checkAnalyticsAccess(ctx);
+        if authError is http:Forbidden|http:InternalServerError {
+            return authError;
+        }
+
+        types:AnalyticsFilter filter = {
+            startDate: startDate,
+            endDate: endDate,
+            region: region,
+            team: team,
+            userEmail: userEmail,
+            pageRoute: pageRoute,
+            timezoneOffsetMinutes: timezoneOffsetMinutes
+        };
+
+        types:AnalyticsTotals|error totals = database:getAnalyticsTotals(filter);
+        if totals is error {
+            log:printError("Error fetching analytics totals", totals);
+            return <http:InternalServerError>{ body: "Error retrieving analytics totals" };
+        }
+
+        return totals;
+    }
+
     # Section Filter Resource: Daily Analytics Trends
     #
     # + ctx - Request context
@@ -827,6 +876,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + userEmail - Optional user email filter
     # + pageRoute - Optional page route filter
     # + sortBy - Optional sorting metric ("totalViews" or "uniqueViews")
+    # + contentId - Optional single content: only its numbers are returned
     # + timezoneOffsetMinutes - Optional timezone offset in minutes from UTC
     # + return - Array of ContentPerformanceMetric records, 403 Forbidden, or 500 Internal Server Error
     resource function get analytics/summary/top\-content(
@@ -838,6 +888,7 @@ service http:InterceptableService / on new http:Listener(9090) {
         string? userEmail, 
         string? pageRoute,
         string? sortBy,
+        int? contentId,
         int? timezoneOffsetMinutes
     ) returns types:ContentPerformanceMetric[]|http:Forbidden|http:InternalServerError {
 
@@ -854,6 +905,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             userEmail: userEmail,
             pageRoute: pageRoute,
             sortBy: sortBy,
+            contentId: contentId,
             timezoneOffsetMinutes: timezoneOffsetMinutes
         };
 
@@ -997,6 +1049,50 @@ service http:InterceptableService / on new http:Listener(9090) {
         types:TrafficPeakMetric[]|error data = database:getPeakActivityMetrics(filter);
         if data is error {
             return <http:InternalServerError>{ body: "Error retrieving peak activity metrics" };
+        }
+        return data;
+    }
+
+    # Section Filter Resource: Activity Heat Map (content views in every hour of every weekday)
+    #
+    # + ctx - Request context
+    # + startDate - Optional start date filter
+    # + endDate - Optional end date filter
+    # + region - Optional region filter
+    # + team - Optional team (department) filter, e.g. SALES
+    # + userEmail - Optional user email filter
+    # + pageRoute - Optional page route filter
+    # + timezoneOffsetMinutes - Optional timezone offset in minutes from UTC
+    # + return - Array of ActivityHeatmapCell records or 500 Internal Server Error
+    resource function get analytics/summary/activity\-heatmap(
+        http:RequestContext ctx,
+        string? startDate,
+        string? endDate,
+        string? region,
+        string? team,
+        string? userEmail,
+        string? pageRoute,
+        int? timezoneOffsetMinutes
+    ) returns types:ActivityHeatmapCell[]|http:Forbidden|http:InternalServerError {
+
+        http:Forbidden|http:InternalServerError? authError = authorization:checkAnalyticsAccess(ctx);
+        if authError is http:Forbidden|http:InternalServerError {
+            return authError;
+        }
+
+        types:AnalyticsFilter filter = {
+            startDate: startDate,
+            endDate: endDate,
+            region: region,
+            team: team,
+            userEmail: userEmail,
+            pageRoute: pageRoute,
+            timezoneOffsetMinutes: timezoneOffsetMinutes
+        };
+        types:ActivityHeatmapCell[]|error data = database:getActivityHeatmapMetrics(filter);
+        if data is error {
+            log:printError("Error retrieving activity heat map", data);
+            return <http:InternalServerError>{ body: "Error retrieving activity heat map" };
         }
         return data;
     }
@@ -1594,6 +1690,18 @@ service http:InterceptableService / on new http:Listener(9090) {
             log:printError(constants:INVALID_URL_ERROR, thumbnail = thumbnail);
             return http:BAD_REQUEST;
         }
+        string? newPath = updateRoutePayload.routePath;
+        if newPath is string {
+            boolean|error taken = database:isPathTakenByOther(newPath, routeId);
+            if taken is error {
+                string customError = "Error while checking the page address";
+                log:printError(customError, taken);
+                return <http:InternalServerError>{body: customError};
+            }
+            if taken {
+                return <http:BadRequest>{body: {message: "A page with that name already exists here."}};
+            }
+        }
         int|error? route = database:updateRoute(routeId, updateRoutePayload);
         if route is error || route is () {
             string customError = "Error while updating route";
@@ -1809,7 +1917,9 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
         if isSectionExists is boolean && isSectionExists {
             log:printError(constants:SECTION_ALREADY_EXISTS_ERROR);
-            return http:CONFLICT;
+            return <http:Conflict>{
+                body: constants:SECTION_ALREADY_EXISTS_ERROR
+            };
         }
 
         error? section = database:addSection(sectionPayload);
@@ -2311,7 +2421,7 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         error? result = database:reparentRoutes(payload);
-        if result is database:RouteLoopError|database:InvalidRouteParentError {
+        if result is database:RouteLoopError|database:InvalidRouteParentError|database:DuplicateRouteError {
             log:printWarn("Refused a page move", result);
             return <http:BadRequest>{
                 body: {
@@ -2431,8 +2541,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                     "COMMENT": commentPayload.comment,
                     "USER_EMAIL": userEmail,
                     "CONTENT_NAME": contentResponse.description,
-                    "SHAREABLE_LINK": string `${frontendBaseUrl}${contentResponse.routePath}?sectionId=${
-                    contentResponse.sectionId}&contentId=${commentPayload.contentId}`
+                    "SHAREABLE_LINK": contentLink(frontendBaseUrl, oneAppBaseUrl, contentResponse.routePath, contentResponse.sectionId, commentPayload.contentId)
                 }
         );
 
@@ -2563,8 +2672,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                     "COMMENT": commentPayload.comment,
                     "USER_EMAIL": userEmail,
                     "CONTENT_NAME": contentResponse.description,
-                    "SHAREABLE_LINK": string `${frontendBaseUrl}${contentResponse.routePath}?sectionId=${
-                    contentResponse.sectionId}&contentId=${commentPayload.contentId}`
+                    "SHAREABLE_LINK": contentLink(frontendBaseUrl, oneAppBaseUrl, contentResponse.routePath, contentResponse.sectionId, commentPayload.contentId)
                 }
         );
 
@@ -2803,6 +2911,182 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         return result;
+    }
+
+    # Get one page of every content with where it lives, for the admin Content screen.
+    #
+    # + ctx - Request context
+    # + search - Words to find in a title, a tag or an owner
+    # + status - "published", "hidden", "review" or "mustread"
+    # + area - A page path, such as /products/api: its contents and those under it
+    # + contentId - One content, to read its admin row
+    # + limit - Page size, 1 to 50
+    # + offset - Items to skip
+    # + return - The page with counts, or an error
+    resource function get admin/contents(http:RequestContext ctx, string? search, string? status, string? area,
+            int? contentId, int 'limit = 15, int offset = 0)
+        returns database:AdminContentPage|http:Forbidden|http:BadRequest|http:InternalServerError {
+
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+        if !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups) {
+            log:printError(constants:UNAUTHORIZED_ACCESS_ERROR);
+            return http:FORBIDDEN;
+        }
+
+        if 'limit < 1 || 'limit > MAX_ADMIN_CONTENTS_LIMIT || offset < 0 {
+            return <http:BadRequest>{body: {message: "Page size must be 1 to " + MAX_ADMIN_CONTENTS_LIMIT.toString() + " and the offset not below 0."}};
+        }
+        if status is string && status != "" && status != "published" && status != "hidden" && status != "review" && status != "mustread" {
+            return <http:BadRequest>{body: {message: "Status must be published, hidden, review or mustread."}};
+        }
+        if area is string && area != "" && (!area.startsWith("/") || area.length() > MAX_ADMIN_AREA_LENGTH) {
+            return <http:BadRequest>{body: {message: "Area must be a page path, such as /products."}};
+        }
+        if search is string && search.length() > MAX_ADMIN_SEARCH_LENGTH {
+            return <http:BadRequest>{body: {message: "The search is too long."}};
+        }
+
+        database:AdminContentPage|error page = database:getAdminContents({search, status, area, contentId, 'limit, offset});
+        if page is error {
+            string customError = "Error while fetching the contents";
+            log:printError(customError, page);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return page;
+    }
+
+    # Get the Home layout an admin published. 404 when none has been, so the app uses its default.
+    #
+    # + ctx - Request context
+    # + return - The layout, or an error
+    resource function get home\-layout(http:RequestContext ctx)
+        returns types:HomeLayoutResponse|http:NotFound|http:InternalServerError {
+
+        types:HomeLayoutResponse|error? found = database:getHomeLayout();
+        if found is error {
+            string customError = "Error while fetching the Home layout";
+            log:printError(customError, found);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if found is () {
+            return <http:NotFound>{body: {message: "No Home layout has been published."}};
+        }
+        return found;
+    }
+
+    # Publish the Home layout for everyone, replacing the one before it (admin only).
+    #
+    # + ctx - Request context
+    # + layout - The layout to publish
+    # + return - Success or an error
+    resource function put admin/home\-layout(http:RequestContext ctx, types:HomeLayout layout)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:InternalServerError {
+
+        string|error userEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if userEmail is error {
+            log:printError(constants:GET_USER_ID_ERROR, userEmail);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
+        }
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+        if !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups) {
+            log:printError(constants:UNAUTHORIZED_ACCESS_ERROR);
+            return http:FORBIDDEN;
+        }
+
+        string? invalid = validateHomeLayout(layout);
+        if invalid is string {
+            log:printWarn("Refused a Home layout", reason = invalid);
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+
+        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii());
+        if saved is error {
+            string customError = "Error while publishing the Home layout";
+            log:printError(customError, saved);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return http:OK;
+    }
+
+    # Get the contents the current user last opened and verified viewing, newest first.
+    #
+    # + ctx - Request context
+    # + 'limit - Number of contents to retrieve
+    # + return - Recently viewed contents or error
+    resource function get users/me/recently\-viewed(http:RequestContext ctx, int 'limit = 10)
+        returns types:ContentResponse[]|http:InternalServerError {
+
+        string|error userEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if userEmail is error {
+            log:printError(constants:GET_USER_ID_ERROR, userEmail);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
+        }
+
+        int boundedLimit = 'limit < 1 ? 1 : ('limit > MAX_RECENTLY_VIEWED_LIMIT ? MAX_RECENTLY_VIEWED_LIMIT : 'limit);
+        types:ContentResponse[]|error result = database:getRecentlyViewedContents(userEmail, boundedLimit);
+        if result is error {
+            string customError = "Error while fetching recently viewed contents";
+            log:printError(customError, result);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+
+        return result;
+    }
+
+    # Get the must-read contents, the most recently marked first.
+    #
+    # + ctx - Request context
+    # + 'limit - Number of contents to retrieve
+    # + offset - Number of contents to skip
+    # + return - The must-read contents or error
+    resource function get must\-reads(http:RequestContext ctx, int 'limit = 10, int offset = 0)
+        returns types:ContentResponse[]|http:InternalServerError {
+
+        string|error userEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if userEmail is error {
+            log:printError(constants:GET_USER_ID_ERROR, userEmail);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
+        }
+
+        int boundedLimit = 'limit < 1 ? 1 : ('limit > MAX_MUST_READS_LIMIT ? MAX_MUST_READS_LIMIT : 'limit);
+        types:ContentResponse[]|error result = database:getMustReadContents(userEmail, boundedLimit, offset < 0 ? 0 : offset);
+        if result is error {
+            string customError = "Error while fetching must-read contents";
+            log:printError(customError, result);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+
+        return result;
+    }
+
+    # Mark a content as a must-read (admin only). Marking one that already is changes nothing.
+    #
+    # + ctx - Request context
+    # + contentId - Content ID
+    # + return - Success or error responses
+    resource function put contents/[int contentId]/must\-read(http:RequestContext ctx)
+        returns http:Ok|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        return changeMustRead(ctx, contentId, true);
+    }
+
+    # Take a content off the must-reads (admin only). Taking off one that isn't marked changes nothing.
+    #
+    # + ctx - Request context
+    # + contentId - Content ID
+    # + return - Success or error responses
+    resource function delete contents/[int contentId]/must\-read(http:RequestContext ctx)
+        returns http:Ok|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        return changeMustRead(ctx, contentId, false);
     }
 
     # Get public visible testimonials.
@@ -4283,4 +4567,42 @@ service http:InterceptableService / on new http:Listener(9090) {
             body: { status: "SUCCESS", reason: "URL is healthy and safe to embed" }
         };
     }
+}
+
+# Mark a content as a must-read, or take it off, for an admin.
+#
+# + ctx - Request context
+# + contentId - Content ID
+# + mark - True to mark, false to take off
+# + return - Success or error responses
+isolated function changeMustRead(http:RequestContext ctx, int contentId, boolean mark)
+    returns http:Ok|http:Forbidden|http:NotFound|http:InternalServerError {
+
+    http:Forbidden|http:InternalServerError? authError = authorization:checkAdminAccess(ctx);
+    if authError is http:Forbidden|http:InternalServerError {
+        return authError;
+    }
+    string|error adminEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+    if adminEmail is error {
+        log:printError(constants:GET_USER_ID_ERROR, adminEmail);
+        return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
+    }
+
+    boolean|error? exists = database:checkContentExists(contentId = contentId);
+    if exists is error {
+        string customError = "Error while checking the content";
+        log:printError(customError, exists);
+        return <http:InternalServerError>{body: {message: customError}};
+    }
+    if exists is () {
+        return <http:NotFound>{body: {message: "Content not found"}};
+    }
+
+    error? saved = database:setMustRead(contentId, mark, adminEmail);
+    if saved is error {
+        string customError = mark ? "Error while marking the content as a must-read" : "Error while taking the content off the must-reads";
+        log:printError(customError, saved);
+        return <http:InternalServerError>{body: {message: customError}};
+    }
+    return http:OK;
 }

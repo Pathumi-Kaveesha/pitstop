@@ -23,7 +23,10 @@ import ballerina/sql;
 #
 # + route - Route details
 # + return - SQL parameterized query
-isolated function addRoutePathQuery(RoutePayload route) returns sql:ParameterizedQuery => `
+isolated function addRoutePathQuery(RoutePayload route) returns sql:ParameterizedQuery {
+    types:CustomTheme? customPageTheme = route.customPageTheme;
+    string? stylingInfo = customPageTheme is types:CustomTheme ? customPageTheme.toJsonString() : ();
+    return `
     INSERT INTO
         route (parent_id, label, thumbnail, description, title, menu_item, styling_info)
     VALUES (
@@ -33,9 +36,10 @@ isolated function addRoutePathQuery(RoutePayload route) returns sql:Parameterize
         ${route.description},
         ${route.title},
         ${route.menuItem},
-        ${route.customPageTheme.toJsonString()}
+        ${stylingInfo}
     );
 `;
+}
 
 # Query to get user by ID.
 #
@@ -410,6 +414,7 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
     query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
     query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
+    query = sql:queryConcat(query, buildContentIdPredicate(filter.contentId));
 
     query = sql:queryConcat(query, `
         ),
@@ -433,8 +438,11 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
         SELECT 
             l.contentId as contentId,
             l.title as title,
+            -- Previews and new-tab opens are counted from the view records only. Opening a content in a new tab also saves an
+            -- ENGAGEMENT record (it counts as an action), and counting that one too made a single click count twice.
             CAST(COALESCE(SUM(CASE 
-                WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%preview%' 
+                WHEN UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                     AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%preview%' 
                      AND (
                          LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.verifiedView'))) = 'true'
                          OR CAST(COALESCE(JSON_EXTRACT(l.metadata, '$.activeDwellSeconds'), 0) AS SIGNED) >= 10
@@ -442,11 +450,15 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
                 THEN 1 ELSE 0 
             END), 0) AS SIGNED) as previewClicks,
             CAST(COALESCE(SUM(CASE 
-                WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%open_in_new%' 
-                     OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%outlink%'
+                WHEN UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                     AND (LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%open_in_new%' 
+                          OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%outlink%')
                 THEN 1 ELSE 0 
             END), 0) AS SIGNED) as outlinkClicks,
-            CAST(SUM(CASE WHEN UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW') THEN 1 ELSE 0 END) AS SIGNED) as totalViews,
+            -- A view is an opening. The record saved when someone clicks Open in New Window after the view was already counted
+            -- (source modal_open_in_new_tab) is a new-tab click, counted under outlinks, and not a second view.
+            CAST(SUM(CASE WHEN UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                           AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') <> 'modal_open_in_new_tab' THEN 1 ELSE 0 END) AS SIGNED) as totalViews,
             CAST(COUNT(DISTINCT CASE WHEN UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW') THEN l.user_email END) AS SIGNED) as uniqueViews,
             COALESCE(MAX(cua.uniqueVisitorDetails), JSON_ARRAY()) as uniqueVisitorDetails,
             CAST(COUNT(DISTINCT CASE 
@@ -496,7 +508,11 @@ isolated function getUserLeaderboardQuery(types:AnalyticsFilter filter) returns 
                     CAST(l.id AS CHAR)
                 ) as dedupeEventId,
                 GREATEST(CAST(COALESCE(JSON_EXTRACT(l.metadata, '$.durationSeconds'), 0) AS SIGNED), 0) as durationSecs,
-                IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isRunningTotal')), 'false') = 'true', 1, 0) as isRunningTotal
+                IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isRunningTotal')), 'false') = 'true', 1, 0) as isRunningTotal,
+                -- isFollowUp: the view record saved by a new-tab click after the view was already counted. The click is also saved as an
+                -- engagement record, so this one is left out of the actions to count the click once.
+                IF(UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                     AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') = 'modal_open_in_new_tab', 1, 0) as isFollowUp
             FROM user_activity_logs l
             LEFT JOIN content c ON c.content_id = l.content_id
             LEFT JOIN section s ON s.section_id = c.section_id
@@ -549,7 +565,7 @@ isolated function getUserLeaderboardQuery(types:AnalyticsFilter filter) returns 
             COALESCE(NULLIF(MAX(d.department), ''), 'N/A') as department,
             COALESCE(NULLIF(MAX(d.region), ''), 'N/A') as region,
             CAST(COUNT(DISTINCT d.visitKey) AS SIGNED) as visits,
-            CAST(SUM(CASE WHEN UPPER(d.event_type) != 'SESSION_TIME' THEN 1 ELSE 0 END) AS SIGNED) as actions,
+            CAST(SUM(CASE WHEN UPPER(d.event_type) != 'SESSION_TIME' AND d.isFollowUp = 0 THEN 1 ELSE 0 END) AS SIGNED) as actions,
             CAST(COALESCE(
                 MAX(uts.totalTimeSpent) / NULLIF(COUNT(DISTINCT d.visitKey), 0), 
                 0
@@ -595,7 +611,11 @@ isolated function getRegionalTimeSpentQuery(types:AnalyticsFilter filter) return
                     CAST(l.id AS CHAR)
                 ) as dedupeEventId,
                 GREATEST(CAST(COALESCE(JSON_EXTRACT(l.metadata, '$.durationSeconds'), 0) AS SIGNED), 0) as durationSecs,
-                IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isRunningTotal')), 'false') = 'true', 1, 0) as isRunningTotal
+                IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isRunningTotal')), 'false') = 'true', 1, 0) as isRunningTotal,
+                -- isFollowUp: the view record saved by a new-tab click after the view was already counted. The click is also saved as an
+                -- engagement record, so this one is left out of the actions to count the click once.
+                IF(UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                     AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') = 'modal_open_in_new_tab', 1, 0) as isFollowUp
             FROM user_activity_logs l
             LEFT JOIN content c ON c.content_id = l.content_id
             LEFT JOIN section s ON s.section_id = c.section_id
@@ -662,7 +682,7 @@ isolated function getRegionalTimeSpentQuery(types:AnalyticsFilter filter) return
             b.region as region,
             CAST(COUNT(DISTINCT b.user_email) AS SIGNED) as uniqueVisits,
             CAST(COUNT(DISTINCT b.visitKey) AS SIGNED) as totalVisits,
-            CAST(SUM(CASE WHEN UPPER(b.event_type) != 'SESSION_TIME' THEN 1 ELSE 0 END) AS SIGNED) as actions,
+            CAST(SUM(CASE WHEN UPPER(b.event_type) != 'SESSION_TIME' AND b.isFollowUp = 0 THEN 1 ELSE 0 END) AS SIGNED) as actions,
             CAST(COALESCE(
                 MAX(rts.totalTimeSpent) / NULLIF(COUNT(DISTINCT b.visitKey), 0), 
                 0
@@ -722,6 +742,7 @@ isolated function getPeakActivityTimesQuery(types:AnalyticsFilter filter) return
             LEFT JOIN route r ON r.route_id = s.route_id
             LEFT JOIN route parent_r ON parent_r.route_id = r.parent_id
             WHERE UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+              AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') <> 'modal_open_in_new_tab'
     `;
 
     query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
@@ -739,6 +760,56 @@ isolated function getPeakActivityTimesQuery(types:AnalyticsFilter filter) return
         FROM HourlyStats
         WHERE rank_num = 1
         ORDER BY dayNum ASC
+    `);
+}
+
+# Dynamic query to fetch the content views of every hour of every weekday, for the activity heat map.
+#
+# + filter - Analytics filter parameters including dates, region, user email, page route, and timezone offset
+# + return - Constructed SQL parameterized query
+isolated function getActivityHeatmapQuery(types:AnalyticsFilter filter) returns sql:ParameterizedQuery {
+    int tzOffset = getValidatedTzOffset(filter.timezoneOffsetMinutes);
+
+    // Grouped by the named columns inside a wrapper, as getPeakActivityTimesQuery does: the time zone is a placeholder, and
+    // repeating it in GROUP BY would make the database see the grouped expressions as different from the selected ones.
+    sql:ParameterizedQuery query = `
+        WITH HourlySlots AS (
+            SELECT
+                CASE DAYOFWEEK(DATE_ADD(l.event_timestamp, INTERVAL ${tzOffset} MINUTE))
+                    WHEN 1 THEN 'Sunday'
+                    WHEN 2 THEN 'Monday'
+                    WHEN 3 THEN 'Tuesday'
+                    WHEN 4 THEN 'Wednesday'
+                    WHEN 5 THEN 'Thursday'
+                    WHEN 6 THEN 'Friday'
+                    WHEN 7 THEN 'Saturday'
+                END as dayOfWeek,
+                DAYOFWEEK(DATE_ADD(l.event_timestamp, INTERVAL ${tzOffset} MINUTE)) as dayNum,
+                HOUR(DATE_ADD(l.event_timestamp, INTERVAL ${tzOffset} MINUTE)) as hourOfDay,
+                CAST(COUNT(*) AS SIGNED) as visitCount
+            FROM user_activity_logs l
+            LEFT JOIN content c ON c.content_id = l.content_id
+            LEFT JOIN section s ON s.section_id = c.section_id
+            LEFT JOIN route r ON r.route_id = s.route_id
+            LEFT JOIN route parent_r ON parent_r.route_id = r.parent_id
+            WHERE UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+              AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') <> 'modal_open_in_new_tab'
+    `;
+
+    query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
+    query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
+    query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
+    query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
+
+    return sql:queryConcat(query, `
+            GROUP BY dayOfWeek, dayNum, hourOfDay
+        )
+        SELECT
+            dayOfWeek,
+            hourOfDay,
+            visitCount
+        FROM HourlySlots
+        ORDER BY dayNum ASC, hourOfDay ASC
     `);
 }
 
@@ -823,6 +894,10 @@ isolated function getAnalyticsTotalsQuery(types:AnalyticsFilter filter) returns 
                 l.user_email,
                 l.user_name,
                 l.session_id,
+                -- isFollowUp: the view record saved by a new-tab click after the view was already counted. The click is also saved as an
+                -- engagement record, so this one is left out of the actions to count the click once.
+                IF(UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                     AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') = 'modal_open_in_new_tab', 1, 0) as isFollowUp,
                 JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.trackingType')) as trackingType,
                 COALESCE(
                     JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.eventId')), 
@@ -893,10 +968,10 @@ isolated function getAnalyticsTotalsQuery(types:AnalyticsFilter filter) returns 
             
             CAST(COALESCE((SELECT SUM(totalDuration) FROM DeduplicatedSessionTimes), 0) AS SIGNED) as totalTimeSpentSeconds,
             
-            CAST(COALESCE(SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' THEN 1 ELSE 0 END), 0) AS SIGNED) as totalEngagements,
+            CAST(COALESCE(SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' AND p.isFollowUp = 0 THEN 1 ELSE 0 END), 0) AS SIGNED) as totalEngagements,
 
             CAST(COALESCE(
-                SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' THEN 1 ELSE 0 END) / 
+                SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' AND p.isFollowUp = 0 THEN 1 ELSE 0 END) / 
                 NULLIF(COUNT(DISTINCT p.visitKey), 0), 
                 0.0
             ) AS DECIMAL(10,2)) as avgActionsPerVisit
@@ -971,6 +1046,10 @@ isolated function getDailyTrendsQuery(types:AnalyticsFilter filter) returns sql:
                 l.event_type,
                 l.user_email,
                 l.session_id,
+                -- isFollowUp: the view record saved by a new-tab click after the view was already counted. The click is also saved as an
+                -- engagement record, so this one is left out of the actions to count the click once.
+                IF(UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+                     AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') = 'modal_open_in_new_tab', 1, 0) as isFollowUp,
                 JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.trackingType')) as trackingType,
                 COALESCE(
                     JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.eventId')), 
@@ -1045,10 +1124,10 @@ isolated function getDailyTrendsQuery(types:AnalyticsFilter filter) returns sql:
             
             CAST(COALESCE(MAX(dss.dailyTimeSpent), 0) AS SIGNED) as timeSpentSeconds,
             
-            CAST(COALESCE(SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' THEN 1 ELSE 0 END), 0) AS SIGNED) as totalEngagements,
+            CAST(COALESCE(SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' AND p.isFollowUp = 0 THEN 1 ELSE 0 END), 0) AS SIGNED) as totalEngagements,
 
             CAST(COALESCE(
-                SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' THEN 1 ELSE 0 END) / 
+                SUM(CASE WHEN UPPER(p.event_type) != 'SESSION_TIME' AND p.isFollowUp = 0 THEN 1 ELSE 0 END) / 
                 NULLIF(COUNT(DISTINCT p.visitKey), 0), 
                 0.0
             ) AS DECIMAL(10,2)) as avgActionsPerVisit,
@@ -1969,7 +2048,10 @@ isolated function deleteSectionsQuery(int sectionId) returns sql:ParameterizedQu
 #
 # + section - Section details
 # + return - SQL parameterized query
-isolated function addSectionQuery(types:SectionPayload section) returns sql:ParameterizedQuery => `
+isolated function addSectionQuery(types:SectionPayload section) returns sql:ParameterizedQuery {
+    types:CustomTheme? customSectionTheme = section.customSectionTheme;
+    string? stylingInfo = customSectionTheme is types:CustomTheme ? customSectionTheme.toJsonString() : ();
+    return `
     INSERT INTO
         section(route_id, title, description, section_type, image_url, redirect_url, styling_info, tags)
     VALUES(
@@ -1979,10 +2061,11 @@ isolated function addSectionQuery(types:SectionPayload section) returns sql:Para
         ${section.sectionType},
         ${section.imageUrl},
         ${section.redirectUrl},
-        ${section.customSectionTheme.toJsonString()},
+        ${stylingInfo},
         ${section.tags}
     )
 `;
+}
 
 # Query to get contents by their IDs. Same shape as getContentsQuery, but
 # filtered on a set of content IDs rather than a section or route - Smart
@@ -2187,7 +2270,7 @@ isolated function getAllTagsQuery() returns sql:ParameterizedQuery => `
     FROM tag
     WHERE is_deleted = false`;
 
-# Query to add tag.
+# Query to add tag. A tag's name is its key and deleting only hides it, so adding a deleted tag again brings it back.
 #
 # + tagName - Tag details
 # + return - SQL parameterized query
@@ -2199,6 +2282,7 @@ isolated function addTagQuery(types:TagPayload tagName) returns sql:Parameterize
         "#FF0000",
         false
     )
+    ON DUPLICATE KEY UPDATE is_deleted = false
 `;
 
 # Query to delete a Tag.
@@ -2839,6 +2923,16 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
         }
     }
 
+    else if filter.mode == CONTENT_IDS {
+        if filter.contentIds.length() == 0 {
+            query = sql:queryConcat(query, ` AND 1 = 0`);
+        } else {
+            sql:Value[] ids = from int id in filter.contentIds
+                select id;
+            query = sql:queryConcat(query, ` AND c.content_id IN (`, sql:arrayFlattenQuery(ids), `)`);
+        }
+    }
+
     // DEFAULT: no valid mode, no results
     else {
         query = sql:queryConcat(query, ` AND 1 = 0`);
@@ -2997,6 +3091,7 @@ isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesC
         content c ON c.content_id = l.content_id
     WHERE
         l.event_type IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
+        AND COALESCE(LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))), '') <> 'modal_open_in_new_tab'
         AND l.event_timestamp >= DATE_SUB(NOW(), INTERVAL ${lookbackDays} DAY)
         AND c.is_deleted = false
         AND c.is_visible = 1
@@ -3066,6 +3161,269 @@ isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int
         MAX(a.happened_at) DESC,
         MAX(a.log_id) DESC
     LIMIT ${rowLimit}
+`;
+
+# Query to get the contents a user last viewed, newest first, each once.
+#
+# + userEmail - User email, lower case as it is stored in the activity log
+# + 'limit - Maximum number of contents to return
+# + return - SQL parameterized query
+isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit)
+    returns sql:ParameterizedQuery => `
+    SELECT
+        l.content_id
+    FROM
+        user_activity_logs l
+    INNER JOIN
+        content c ON c.content_id = l.content_id
+        AND c.is_deleted = false
+        AND c.is_visible = 1
+        AND c.is_reused = 0
+        AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
+    WHERE
+        l.user_email = ${userEmail}
+        AND l.event_type = 'VIEW'
+        AND JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.verifiedView')) = 'true'
+    GROUP BY
+        l.content_id
+    ORDER BY
+        MAX(l.event_timestamp) DESC,
+        MAX(l.id) DESC
+    LIMIT ${'limit}
+`;
+
+# What the admin list searches and filters by, as the rest of a WHERE clause (after "c.is_deleted = false AND c.is_reused = 0").
+#
+# + filter - Search, area (a page and all pages under it) and, when `withStatus`, status
+# + withStatus - Whether to apply the status filter (the counts leave it out)
+# + return - SQL parameterized query
+isolated function adminContentConditions(AdminContentFilter filter, boolean withStatus) returns sql:ParameterizedQuery {
+    sql:ParameterizedQuery conditions = ``;
+    int? contentId = filter.contentId;
+    if contentId is int {
+        conditions = sql:queryConcat(conditions, ` AND c.content_id = ${contentId}`);
+    }
+    string? search = filter.search;
+    if search is string && search.trim() != "" {
+        // % and _ typed by the admin mean themselves, not "anything"
+        string escaped = escapeLikeText(search.trim());
+        string pattern = "%" + escaped + "%";
+        conditions = sql:queryConcat(conditions, ` AND (c.description LIKE ${pattern} ESCAPE '\\'
+            OR c.tags LIKE ${pattern} ESCAPE '\\' OR c.created_by LIKE ${pattern} ESCAPE '\\')`);
+    }
+    string? area = filter.area;
+    if area is string && area.trim() != "" {
+        conditions = sql:queryConcat(conditions, ` AND COALESCE(rs.route_id, rc.route_id) IN (
+            WITH RECURSIVE area_routes AS (
+                SELECT route_id FROM route WHERE route_path = ${area.trim()} AND is_deleted = false
+                UNION ALL
+                SELECT r.route_id FROM route r JOIN area_routes a ON r.parent_id = a.route_id WHERE r.is_deleted = false
+            )
+            SELECT route_id FROM area_routes)`);
+    }
+    string? status = filter.status;
+    if withStatus && status == "published" {
+        conditions = sql:queryConcat(conditions, ` AND c.is_visible = 1`);
+    } else if withStatus && status == "hidden" {
+        conditions = sql:queryConcat(conditions, ` AND c.is_visible = 0`);
+    } else if withStatus && status == "mustread" {
+        conditions = sql:queryConcat(conditions, ` AND m.content_id IS NOT NULL`);
+    } else if withStatus && status == "review" {
+        conditions = sql:queryConcat(conditions, ` AND c.is_visible = 1
+            AND (c.last_verified_on IS NULL OR c.last_verified_on < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL ${VERIFY_AFTER_DAYS} DAY))`);
+    }
+    return conditions;
+}
+
+# Query to get one page of every content, with where it lives, for the admin list.
+#
+# + filter - What to find, and which page
+# + return - SQL parameterized query
+isolated function getAdminContentsQuery(AdminContentFilter filter) returns sql:ParameterizedQuery {
+    sql:ParameterizedQuery base = `
+        SELECT
+            c.content_id,
+            c.description,
+            c.content_link,
+            c.content_type,
+            c.content_sub_type,
+            c.tags,
+            c.note,
+            c.thumbnail,
+            c.is_visible,
+            c.is_reused,
+            c.created_on,
+            c.created_by,
+            c.last_verified_on,
+            c.last_verified_by,
+            c.styling_info,
+            DATE_FORMAT(m.marked_at, '%Y-%m-%d %H:%i:%s') AS must_read_since,
+            c.section_id,
+            s.title AS section_title,
+            COALESCE(rs.route_id, rc.route_id) AS page_id,
+            COALESCE(rs.menu_item, rc.menu_item) AS page_name,
+            COALESCE(rs.route_path, rc.route_path) AS page_path
+        FROM
+            content c
+        LEFT JOIN section s ON s.section_id = c.section_id AND s.is_deleted = false
+        LEFT JOIN route rs ON rs.route_id = s.route_id AND rs.is_deleted = false
+        LEFT JOIN route rc ON rc.route_id = c.route_id AND rc.is_deleted = false
+        LEFT JOIN must_read_content m ON m.content_id = c.content_id
+        WHERE
+            c.is_deleted = false`;
+    return sql:queryConcat(base, adminCopyCondition(filter), adminContentConditions(filter, true),
+            ` ORDER BY c.created_on DESC, c.content_id DESC LIMIT ${filter.'limit} OFFSET ${filter.'offset}`);
+}
+
+# Query to count the contents the admin list matches, with and without its status filter.
+#
+# + filter - What to find
+# + return - SQL parameterized query
+isolated function getAdminContentCountsQuery(AdminContentFilter filter) returns sql:ParameterizedQuery {
+    sql:ParameterizedQuery base = `
+        SELECT
+            COUNT(*) AS total,
+            CAST(COALESCE(SUM(CASE WHEN c.is_visible = 1 THEN 1 ELSE 0 END), 0) AS SIGNED) AS published,
+            CAST(COALESCE(SUM(CASE WHEN c.is_visible = 0 THEN 1 ELSE 0 END), 0) AS SIGNED) AS hidden,
+            CAST(COALESCE(SUM(CASE WHEN c.is_visible = 1 AND (c.last_verified_on IS NULL
+                OR c.last_verified_on < DATE_SUB(CURRENT_TIMESTAMP(), INTERVAL ${VERIFY_AFTER_DAYS} DAY))
+                THEN 1 ELSE 0 END), 0) AS SIGNED) AS toReview,
+            CAST(COALESCE(SUM(CASE WHEN m.content_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS SIGNED) AS mustReads
+        FROM
+            content c
+        LEFT JOIN section s ON s.section_id = c.section_id AND s.is_deleted = false
+        LEFT JOIN route rs ON rs.route_id = s.route_id AND rs.is_deleted = false
+        LEFT JOIN route rc ON rc.route_id = c.route_id AND rc.is_deleted = false
+        LEFT JOIN must_read_content m ON m.content_id = c.content_id
+        WHERE
+            c.is_deleted = false`;
+    return sql:queryConcat(base, adminCopyCondition(filter), adminContentConditions(filter, false));
+}
+
+# Leaves second copies out of the admin list, except when one content is asked for by its ID.
+#
+# + filter - What to find
+# + return - The condition to add
+isolated function adminCopyCondition(AdminContentFilter filter) returns sql:ParameterizedQuery =>
+    filter.contentId is int ? `` : ` AND c.is_reused = 0`;
+
+# Query to read who published the Home layout, and when. No row means nothing was published.
+#
+# + return - SQL parameterized query
+isolated function getHomeLayoutInfoQuery() returns sql:ParameterizedQuery => `
+    SELECT
+        published_by,
+        DATE_FORMAT(published_at, '%Y-%m-%d %H:%i:%s') AS published_at
+    FROM
+        home_page_layout
+    WHERE
+        id = 1
+`;
+
+# Query to read the Home sections, top to bottom.
+#
+# + return - SQL parameterized query
+isolated function getHomeSectionsQuery() returns sql:ParameterizedQuery => `
+    SELECT section, is_visible FROM home_page_section ORDER BY sort_order
+`;
+
+# Query to read the quick-link pages, in order.
+#
+# + return - SQL parameterized query
+isolated function getHomeQuickLinksQuery() returns sql:ParameterizedQuery => `
+    SELECT
+        COALESCE(
+            (SELECT r.route_path FROM route r WHERE r.route_id = q.route_id AND r.is_deleted = false),
+            q.page_path
+        ) AS page_path
+    FROM home_page_quick_link q
+    ORDER BY q.sort_order
+`;
+
+# Query to read the cards of Today's briefing, in order.
+#
+# + return - SQL parameterized query
+isolated function getHomeCardsQuery() returns sql:ParameterizedQuery => `
+    SELECT
+        card_id,
+        card_type,
+        is_visible,
+        size,
+        eyebrow,
+        title,
+        text,
+        link_label,
+        COALESCE(
+            (SELECT r.route_path FROM route r WHERE r.route_id = c.route_id AND r.is_deleted = false),
+            c.page_path
+        ) AS page_path,
+        scene,
+        DATE_FORMAT(show_from, '%Y-%m-%d') AS show_from,
+        DATE_FORMAT(show_until, '%Y-%m-%d') AS show_until,
+        material_content_id,
+        material_title,
+        material_link,
+        material_type
+    FROM
+        home_page_card c
+    ORDER BY
+        c.sort_order
+`;
+
+# Query to insert one Home section.
+#
+# + sortOrder - Place on the page
+# + section - The section
+# + return - SQL parameterized query
+isolated function insertHomeSectionQuery(int sortOrder, types:HomeLayoutSection section) returns sql:ParameterizedQuery => `
+    INSERT INTO home_page_section (sort_order, section, is_visible)
+    VALUES (${sortOrder}, ${section.id}, ${section.visible})
+`;
+
+# Query to insert one quick-link page.
+#
+# + sortOrder - Place among the tiles
+# + pagePath - Path of the page
+# + return - SQL parameterized query
+isolated function insertHomeQuickLinkQuery(int sortOrder, string pagePath) returns sql:ParameterizedQuery => `
+    INSERT INTO home_page_quick_link (sort_order, page_path, route_id)
+    VALUES (
+        ${sortOrder}, ${pagePath},
+        (SELECT route_id FROM route WHERE route_path = ${pagePath} AND is_deleted = false LIMIT 1)
+    )
+`;
+
+# Query to insert one card of Today's briefing.
+#
+# + sortOrder - Place in the briefing
+# + card - The card
+# + return - SQL parameterized query
+isolated function insertHomeCardQuery(int sortOrder, types:HomeLayoutCard card) returns sql:ParameterizedQuery {
+    types:HomeLayoutMaterial? material = card.material;
+    return `
+        INSERT INTO home_page_card (
+            sort_order, card_id, card_type, is_visible, size, eyebrow, title, text, link_label, page_path, route_id,
+            scene, show_from, show_until, material_content_id, material_title, material_link, material_type
+        )
+        VALUES (
+            ${sortOrder}, ${card.id}, ${card.'type}, ${card.visible}, ${card.size}, ${card.eyebrow}, ${card.title},
+            ${card.text}, ${card.linkLabel}, ${card.pagePath},
+            (SELECT route_id FROM route WHERE route_path = ${card.pagePath} AND is_deleted = false LIMIT 1),
+            ${card.scene}, ${card.showFrom}, ${card.showUntil},
+            ${material?.contentId}, ${material?.title}, ${material?.link}, ${material?.'type}
+        )`;
+}
+
+# Query to record who published the Home layout and when, replacing the record before it.
+#
+# + publishedBy - Email of the admin publishing it
+# + return - SQL parameterized query
+isolated function saveHomeLayoutInfoQuery(string publishedBy) returns sql:ParameterizedQuery => `
+    INSERT INTO home_page_layout (id, published_by)
+    VALUES (1, ${publishedBy})
+    ON DUPLICATE KEY UPDATE
+        published_by = VALUES(published_by),
+        published_at = CURRENT_TIMESTAMP
 `;
 
 # Query to get all customer testimonials (admin view).
@@ -4027,4 +4385,82 @@ isolated function getAnswersByQuizIdQuery(int quizId) returns sql:ParameterizedQ
     WHERE 
         q.quiz_id = ${quizId}
         AND q.is_deleted = false
+`;
+
+# Query to get the ids of the must-read contents people can see, the most recently marked first.
+#
+# + 'limit - Maximum number of contents to return
+# + 'offset - Number of contents to skip
+# + return - SQL parameterized query
+isolated function getMustReadIdsQuery(int 'limit, int 'offset) returns sql:ParameterizedQuery => `
+    SELECT
+        m.content_id
+    FROM
+        must_read_content m
+    INNER JOIN
+        content c ON c.content_id = m.content_id
+        AND c.is_deleted = false
+        AND c.is_visible = 1
+        AND c.is_reused = 0
+        AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
+    ORDER BY
+        m.marked_at DESC,
+        m.content_id DESC
+    LIMIT ${'limit} OFFSET ${'offset}
+`;
+
+# Query to mark a content as a must-read. Marking one that already is changes nothing.
+#
+# + contentId - Content ID
+# + adminEmail - Email of the admin marking it
+# + return - SQL parameterized query
+isolated function markMustReadQuery(int contentId, string adminEmail) returns sql:ParameterizedQuery => `
+    INSERT IGNORE INTO must_read_content (content_id, marked_by) VALUES (${contentId}, ${adminEmail})
+`;
+
+# Query to take a content off the must-reads. Taking off one that isn't marked changes nothing.
+#
+# + contentId - Content ID
+# + return - SQL parameterized query
+isolated function unmarkMustReadQuery(int contentId) returns sql:ParameterizedQuery => `
+    DELETE FROM must_read_content WHERE content_id = ${contentId}
+`;
+
+# Query to count the live pages that already have the address a new page under the given parent would get.
+#
+# + parentId - The parent page
+# + label - The new page's last address part
+# + return - SQL parameterized query
+isolated function childPathTakenQuery(int parentId, string label) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*)
+    FROM route parent
+    INNER JOIN route r
+        ON r.route_path = CONCAT(CASE WHEN parent.route_path = '/' THEN '' ELSE parent.route_path END, '/', ${label})
+        AND r.is_deleted = false
+    WHERE parent.route_id = ${parentId}
+`;
+
+# Query to count the live pages, other than the given one, that have an address.
+#
+# + path - The address
+# + exceptRouteId - The page that is being given the address
+# + return - SQL parameterized query
+isolated function pathTakenByOtherQuery(string path, int exceptRouteId) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM route WHERE route_path = ${path} AND route_id <> ${exceptRouteId} AND is_deleted = false
+`;
+
+# Query to count the live pages, other than the one being moved, that have the address it would get under the new parent.
+#
+# + newParentId - The page it would be moved under
+# + routeId - The page being moved
+# + return - SQL parameterized query
+isolated function movePathTakenQuery(int newParentId, int routeId) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*)
+    FROM route parent
+    INNER JOIN route moving ON moving.route_id = ${routeId}
+    INNER JOIN route other
+        ON other.route_path = CONCAT(CASE WHEN parent.route_path = '/' THEN '' ELSE parent.route_path END, '/', moving.label)
+        AND other.route_id <> moving.route_id
+        AND other.is_deleted = false
+    WHERE parent.route_id = ${newParentId}
 `;

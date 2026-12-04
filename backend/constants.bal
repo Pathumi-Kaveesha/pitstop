@@ -11,6 +11,11 @@ const PINNED_CONTENT_SECTION_ID = -2;
 const SUGGESTED_CONTENT_SECTION_ID = -3;
 const RECENT_CONTENT_SECTION_ID = -1;
 
+const MAX_RECENTLY_VIEWED_LIMIT = 20;
+const MAX_MUST_READS_LIMIT = 200;
+
+const MAX_ADMIN_CONTENTS_LIMIT = 50;
+
 const MY_BOARD_TITLE = "My Board";
 // Empty string to stop rendering the title from the backend
 const SUGGESTED_FOR_YOU_TITLE = "";
@@ -36,3 +41,23 @@ const MAX_ANALYTICS_DEPARTMENT_LENGTH = 100;
 const MAX_ANALYTICS_REGION_LENGTH = 100;
 // A single page visit can never be longer than a day
 const MAX_SESSION_TIME_SECONDS = 86400;
+
+const HOME_LAYOUT_VERSION = 1;
+final string[] & readonly HOME_SECTION_IDS = ["quick", "today", "feed", "spotlight"];
+final string[] & readonly HOME_CARD_TYPES = ["featured", "material", "recent", "mustReads", "journey"];
+final string[] & readonly HOME_CARD_SIZES = ["small", "wide", "tall"];
+final string[] & readonly HOME_CARD_SCENES = ["sunset", "formation", "radar", "deck", "hud", "climb", "launch", "break"];
+const int MAX_HOME_CARDS = 20;
+const int MAX_HOME_QUICK_EXTRA = 4;
+const int MAX_HOME_PATH_LENGTH = 300;
+const int MAX_HOME_CARD_ID_LENGTH = 64;
+const int MAX_HOME_CARD_EYEBROW_LENGTH = 40;
+const int MAX_HOME_CARD_TITLE_LENGTH = 120;
+const int MAX_HOME_CARD_TEXT_LENGTH = 300;
+const int MAX_HOME_CARD_LINK_LABEL_LENGTH = 40;
+const int MAX_HOME_MATERIAL_LINK_LENGTH = 300;
+const int MAX_HOME_MATERIAL_TITLE_LENGTH = 300;
+const int MAX_HOME_MATERIAL_TYPE_LENGTH = 30;
+
+const int MAX_ADMIN_SEARCH_LENGTH = 100;
+const int MAX_ADMIN_AREA_LENGTH = 100;

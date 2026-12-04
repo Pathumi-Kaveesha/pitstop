@@ -21,6 +21,8 @@ const DEFAULT_CONTENTS_OFFSET = 0;
 const DEFAULT_TRENDING_CONTENTS_LIMIT = 6;
 const DEFAULT_TRENDING_CONTENTS_OFFSET = 0;
 
+const VERIFY_AFTER_DAYS = 30;
+
 const int MAX_INDEX_ERROR_LENGTH = 500;
 const string INDEX_ERROR_TOO_LONG = "Indexing failed. Please check the file and try again.";
 
@@ -35,3 +37,7 @@ const int VISIT_GAP_SECONDS = 1800;
 // Production launch date cutoff in analytics feature (August 21, 2026)
 public const string PROD_LAUNCH_DATE_STR = "2026-08-21";
 
+// Where Flight Deck's Home, and a Flight Deck page (its path follows, with "/" written as "%2F"), are addressed in the One App.
+// The time spent on them is saved under those addresses, so a page filter must recognise them as well as the page's own path.
+const string FLIGHT_DECK_HOME_ADDRESS = "/sales/flight-deck";
+const string FLIGHT_DECK_PAGE_ADDRESS_PREFIX = "/sales/flight-deck/library/page?path=";
