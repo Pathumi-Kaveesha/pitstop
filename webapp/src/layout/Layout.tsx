@@ -58,6 +58,7 @@ export default function Layout() {
     if (!ONE_APP_URL) return;
     // After sign-in Pitstop passes through home on its way to the saved page: wait for that page.
     if (isPassingThrough(savedAddress.current, location.pathname)) return;
+    savedAddress.current = null;
     const isPage = Boolean(matchRoutes(route.routes, location.pathname)?.some((m) => m.pathname === location.pathname && Number((m.route as { routeId?: number }).routeId) > 0));
     const target = oneAppAddressFor({ oneAppUrl: ONE_APP_URL, currentOrigin: window.location.origin, pathname: location.pathname, search: location.search, isPage });
     if (target) window.location.replace(target);
