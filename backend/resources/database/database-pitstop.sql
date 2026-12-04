@@ -114,6 +114,56 @@ CREATE TABLE `smart_search_index_failure` (
   CONSTRAINT `smart_search_index_failure_ibfk_1` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`)
 );
 
+-- What the Sales Pitstop Home page shows, as published by an admin. Publishing replaces every row of these four tables
+-- in one transaction. Until something is published they are empty and Home shows its standard layout.
+CREATE TABLE IF NOT EXISTS `home_page_layout` (
+  `id` tinyint NOT NULL DEFAULT 1 COMMENT 'Always 1: there is one published layout',
+  `published_by` varchar(255) NOT NULL COMMENT 'Email of the admin who published it',
+  `published_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'When it was published',
+  PRIMARY KEY (`id`),
+  CONSTRAINT `home_page_layout_single_row` CHECK (`id` = 1)
+);
+
+-- The sections of Home, top to bottom
+CREATE TABLE IF NOT EXISTS `home_page_section` (
+  `sort_order` tinyint NOT NULL COMMENT 'Place on the page, from 0',
+  `section` enum('quick','today','feed','spotlight') NOT NULL COMMENT 'Which section',
+  `is_visible` tinyint(1) NOT NULL DEFAULT 1 COMMENT 'Whether it is shown',
+  PRIMARY KEY (`sort_order`),
+  UNIQUE KEY `home_page_section_unique` (`section`)
+);
+
+-- The pages that get a quick-link tile, besides My Board and Sales journeys
+CREATE TABLE IF NOT EXISTS `home_page_quick_link` (
+  `sort_order` tinyint NOT NULL COMMENT 'Place among the tiles, from 0',
+  `page_path` varchar(300) NOT NULL COMMENT 'Path of the page the tile opens',
+  PRIMARY KEY (`sort_order`),
+  UNIQUE KEY `home_page_quick_link_unique` (`page_path`)
+);
+
+-- The cards of Today's briefing, in order
+CREATE TABLE IF NOT EXISTS `home_page_card` (
+  `sort_order` tinyint NOT NULL COMMENT 'Place in the briefing, from 0',
+  `card_id` varchar(64) NOT NULL COMMENT 'Identifies the card within the layout',
+  `card_type` enum('featured','material','recent','mustReads','journey') NOT NULL COMMENT 'featured opens a page, material opens a content, the rest fill themselves in',
+  `is_visible` tinyint(1) NOT NULL DEFAULT 1 COMMENT 'Whether it is switched on',
+  `size` enum('small','wide','tall') NOT NULL DEFAULT 'small' COMMENT 'How much room it takes',
+  `eyebrow` varchar(40) DEFAULT NULL COMMENT 'Small heading above the title',
+  `title` varchar(120) DEFAULT NULL COMMENT 'Title; the page or material name when empty',
+  `text` varchar(300) DEFAULT NULL COMMENT 'A line or two of text',
+  `link_label` varchar(40) DEFAULT NULL COMMENT 'Words on the card link',
+  `page_path` varchar(300) DEFAULT NULL COMMENT 'Page a featured card opens',
+  `scene` enum('sunset','formation','radar','deck','hud','climb','launch','break') DEFAULT NULL COMMENT 'Picture; chosen automatically when empty',
+  `show_from` date DEFAULT NULL COMMENT 'First day it is shown; from the start when empty',
+  `show_until` date DEFAULT NULL COMMENT 'Last day it is shown; no end when empty',
+  `material_content_id` int DEFAULT NULL COMMENT 'Content a material card opens',
+  `material_title` varchar(300) DEFAULT NULL COMMENT 'That content title when it was chosen',
+  `material_link` varchar(300) DEFAULT NULL COMMENT 'That content link when it was chosen',
+  `material_type` varchar(30) DEFAULT NULL COMMENT 'That content type when it was chosen',
+  PRIMARY KEY (`sort_order`),
+  UNIQUE KEY `home_page_card_unique` (`card_id`)
+);
+
 CREATE TABLE `user` (
     `user_id` int NOT NULL AUTO_INCREMENT COMMENT 'User ID',
     `email` varchar(50) UNIQUE NOT NULL COMMENT 'User email',
@@ -451,3 +501,63 @@ ALTER TABLE `user_activity_logs`
 ADD COLUMN `meta_page_route` VARCHAR(255) 
     GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.pageRoute'))) VIRTUAL,
 ADD INDEX `idx_meta_page_route` (`meta_page_route`);
+
+-- Contents an admin marked as must-reads. One row per content: removing the mark deletes the row. They show in
+-- Today's briefing on Home and on the page behind its "View all", newest mark first.
+CREATE TABLE IF NOT EXISTS `must_read_content` (
+  `content_id` int NOT NULL COMMENT 'The content marked as a must-read',
+  `marked_by` varchar(255) NOT NULL COMMENT 'Email of the admin who marked it',
+  `marked_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'When it was marked',
+  PRIMARY KEY (`content_id`),
+  KEY `must_read_content_marked_at` (`marked_at`),
+  CONSTRAINT `must_read_content_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
+);
+
+-- Fix: a page under a parent whose address is over 101 characters failed with "Data too long". A recursive query keeps the width of its
+-- first part for every row, so that part is cast to the column's width (300), and the variable is widened to match.
+DROP TRIGGER IF EXISTS before_route_insert;
+DELIMITER //
+CREATE TRIGGER before_route_insert 
+BEFORE INSERT ON route 
+FOR EACH ROW 
+BEGIN
+    DECLARE route_var VARCHAR(300);
+    IF new.parent_id = 1 THEN
+         SET NEW.route_path = CONCAT('/', NEW.label);
+    ELSE 
+        WITH recursive RecursivePaths AS (
+                SELECT
+                    route_id,
+                    parent_id,
+                    CAST(CONCAT('/', label) AS CHAR(300)) AS route_path,
+                    label
+                FROM
+                    route
+                WHERE 
+                    parent_id = 1
+            UNION ALL
+                SELECT
+                    r.route_id,
+                    r.parent_id,
+                    CONCAT(rp.route_path, '/', r.label) AS route_path,
+                    r.label
+                FROM
+                    route r
+                JOIN RecursivePaths rp 
+                ON r.parent_id = rp.route_id
+        )
+    SELECT route_path INTO route_var
+	FROM RecursivePaths
+	WHERE route_id = new.parent_id;
+        SET NEW.route_path = CONCAT(route_var, '/', NEW.label);
+    END IF;
+END;
+//
+DELIMITER ;
+
+-- A quick link or card follows the page itself, not its address, so moving or renaming a page keeps it working.
+-- page_path stays as the last known address, used only when the page can no longer be found by its id.
+ALTER TABLE home_page_quick_link ADD COLUMN `route_id` int DEFAULT NULL COMMENT 'The page the tile opens';
+ALTER TABLE home_page_card ADD COLUMN `route_id` int DEFAULT NULL COMMENT 'The page a featured card opens';
+UPDATE home_page_quick_link q SET q.route_id = (SELECT r.route_id FROM route r WHERE r.route_path = q.page_path AND r.is_deleted = false LIMIT 1) WHERE q.sort_order >= 0;
+UPDATE home_page_card c SET c.route_id = (SELECT r.route_id FROM route r WHERE r.route_path = c.page_path AND r.is_deleted = false LIMIT 1) WHERE c.sort_order >= 0 AND c.page_path IS NOT NULL;
