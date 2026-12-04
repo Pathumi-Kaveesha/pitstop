@@ -292,9 +292,6 @@ isolated function contentLink(string baseUrl, string oneAppUrl, string routePath
     while base.endsWith("/") {
         base = base.substring(0, base.length() - 1);
     }
-    if routePath == "/" {
-        return string `${base}/sales/flight-deck`;
-    }
     string|error encoded = url:encode(routePath, "UTF-8");
     if encoded is error {
         // A path that can't be written into an address can't be linked to in the new app: this app's own link still works.
