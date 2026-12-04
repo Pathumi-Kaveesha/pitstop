@@ -252,6 +252,12 @@ public isolated function validateHomeLayout(types:HomeLayout layout) returns str
         if pagePath is string && !isPagePath(pagePath) {
             return "A card points at something that isn't a page.";
         }
+        if card.'type == "featured" && pagePath is () {
+            return "A page card needs a page to open.";
+        }
+        if card.'type == "material" && card.material is () {
+            return "A material card needs a material to open.";
+        }
         string? scene = card.scene;
         if scene is string && HOME_CARD_SCENES.indexOf(scene) is () {
             return "A card has an unknown picture.";
