@@ -35,6 +35,8 @@ declare global {
       IS_SMART_SEARCH_ENABLED: boolean;
       IS_PITSTOP_APP: boolean;
       SALES_PITSTOP_URL: string;
+      /** The One App's address; empty or missing keeps everything in this app. */
+      ONE_APP_URL?: string;
       SE_WIKI_URL: string;
       CARD_CONTENT_ORDER: string[];
     };

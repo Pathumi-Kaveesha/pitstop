@@ -25,7 +25,8 @@ import { Suspense, useEffect, useState, useRef } from "react";
 
 import ConsentHandler from "@components/common/ConsentHandler";
 import PreLoader from "@components/common/PreLoader";
-import { CURRENT_YEAR } from "@config/constant";
+import { CURRENT_YEAR, ONE_APP_URL } from "@config/constant";
+import { isPassingThrough, oneAppAddressFor } from "@utils/oneAppRedirect";
 import ConfirmationModalContextProvider from "@context/DialogContext";
 import { selectUserInfo } from "@slices/authSlice";
 import { RootState, useAppSelector, useAppDispatch } from "@slices/store";
@@ -52,9 +53,20 @@ export default function Layout() {
   }, [navigate]);
 
   const matches = matchRoutes(route.routes, location.pathname);
+
+  useEffect(() => {
+    if (!ONE_APP_URL) return;
+    // After sign-in Pitstop passes through home on its way to the saved page: wait for that page.
+    if (isPassingThrough(savedAddress.current, location.pathname)) return;
+    const isPage = Boolean(matchRoutes(route.routes, location.pathname)?.some((m) => m.pathname === location.pathname && Number((m.route as { routeId?: number }).routeId) > 0));
+    const target = oneAppAddressFor({ oneAppUrl: ONE_APP_URL, currentOrigin: window.location.origin, pathname: location.pathname, search: location.search, isPage });
+    if (target) window.location.replace(target);
+  }, [route.routes, location.pathname, location.search]);
   const theme = useTheme();
 
   const [userConsent, setUserConsent] = useState<boolean>(true);
+  // Read before the effect below clears it.
+  const savedAddress = useRef<string | null>(localStorage.getItem("hris-app-redirect-url"));
 
   useEffect(() => {
     if (prevPathnameRef.current !== location.pathname) {
