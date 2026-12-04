@@ -393,8 +393,7 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
                 l.user_email,
                 l.user_name,
                 l.event_type,
-                l.metadata,
-                l.event_timestamp as eventTs
+                l.metadata
             FROM user_activity_logs l
             JOIN content c ON c.content_id = l.content_id
             LEFT JOIN section s ON s.section_id = c.section_id
@@ -439,48 +438,17 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
         SELECT 
             l.contentId as contentId,
             l.title as title,
-            -- A preview is a verified view (10 seconds, or an early Open in New Window click, which is saved as an ENGAGEMENT record).
-            -- An early click was once also saved as a view record with source card_preview_button_open_in_new_tab (it has both
-            -- 'preview' and 'open_in_new'); that one is skipped when the ENGAGEMENT click record is within 5 seconds of it.
             CAST(COALESCE(SUM(CASE 
                 WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%preview%' 
                      AND (
                          LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.verifiedView'))) = 'true'
                          OR CAST(COALESCE(JSON_EXTRACT(l.metadata, '$.activeDwellSeconds'), 0) AS SIGNED) >= 10
                      )
-                     AND (
-                         UPPER(l.event_type) = 'ENGAGEMENT'
-                         OR (UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
-                             AND NOT (
-                                 LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%open_in_new%'
-                                 AND EXISTS (
-                                     SELECT 1 FROM BaseContentLogs e
-                                     WHERE e.contentId = l.contentId AND e.user_email = l.user_email
-                                       AND UPPER(e.event_type) = 'ENGAGEMENT'
-                                       AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(e.metadata, '$.source'))) LIKE '%open_in_new%'
-                                       AND ABS(TIMESTAMPDIFF(SECOND, e.eventTs, l.eventTs)) <= 5
-                                 )
-                             ))
-                     )
                 THEN 1 ELSE 0 
             END), 0) AS SIGNED) as previewClicks,
-            -- A new-tab click saves one ENGAGEMENT record, and that is what outlinks count. Older records of the same click may also
-            -- have a view record with a new-tab source; it counts only when no such ENGAGEMENT record is within 5 seconds of it.
             CAST(COALESCE(SUM(CASE 
-                WHEN (LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%open_in_new%' 
-                      OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%outlink%')
-                     AND (
-                         UPPER(l.event_type) = 'ENGAGEMENT'
-                         OR (UPPER(l.event_type) IN ('VIEW', 'PREVIEW', 'CARD_VIEW')
-                             AND NOT EXISTS (
-                                 SELECT 1 FROM BaseContentLogs e
-                                 WHERE e.contentId = l.contentId AND e.user_email = l.user_email
-                                   AND UPPER(e.event_type) = 'ENGAGEMENT'
-                                   AND (LOWER(JSON_UNQUOTE(JSON_EXTRACT(e.metadata, '$.source'))) LIKE '%open_in_new%'
-                                        OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(e.metadata, '$.source'))) LIKE '%outlink%')
-                                   AND ABS(TIMESTAMPDIFF(SECOND, e.eventTs, l.eventTs)) <= 5
-                             ))
-                     )
+                WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%open_in_new%' 
+                     OR LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%outlink%'
                 THEN 1 ELSE 0 
             END), 0) AS SIGNED) as outlinkClicks,
             -- A view is an opening. The record saved when someone clicks Open in New Window after the view was already counted
