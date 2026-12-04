@@ -440,8 +440,8 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
             l.contentId as contentId,
             l.title as title,
             -- A preview is a verified view (10 seconds, or an early Open in New Window click, which is saved as an ENGAGEMENT record).
-            -- Older records of one early click may also have a view record with a new-tab source; it is skipped when such an
-            -- ENGAGEMENT record is within 5 seconds of it.
+            -- An early click was once also saved as a view record with source card_preview_button_open_in_new_tab (it has both
+            -- 'preview' and 'open_in_new'); that one is skipped when the ENGAGEMENT click record is within 5 seconds of it.
             CAST(COALESCE(SUM(CASE 
                 WHEN LOWER(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.source'))) LIKE '%preview%' 
                      AND (
