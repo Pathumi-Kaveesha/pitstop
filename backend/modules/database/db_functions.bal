@@ -87,6 +87,15 @@ public isolated function isLiveContent(int contentId) returns boolean|error {
     return matches > 0;
 }
 
+# Whether a page with this address exists and is not deleted.
+#
+# + routePath - The address of the page
+# + return - True if it does, or an error
+public isolated function isLiveRoutePath(string routePath) returns boolean|error {
+    int matches = check dbClient->queryRow(liveRoutePathQuery(routePath));
+    return matches > 0;
+}
+
 # Whether a route exists and is not deleted.
 #
 # + routeId - The route to look for
@@ -229,8 +238,19 @@ public isolated function getContents(boolean isUser, int 'limit, int 'offset, in
 # + contentId - Content ID
 # + return - Error or nil
 public isolated function deleteContentById(int contentId) returns int|error? {
-    sql:ExecutionResult result = check dbClient->execute(deleteContentByIdQuery(contentId));
-    return result.affectedRowCount;
+    int? rowCount = ();
+    transaction {
+        sql:ExecutionResult result = check dbClient->execute(deleteContentByIdQuery(contentId));
+        rowCount = result.affectedRowCount;
+
+        if rowCount is int && rowCount > 0 {
+            _ = check dbClient->execute(removeHomeCardsForContentQuery(contentId));
+            check commit;
+        } else {
+            rollback;
+        }
+    }
+    return rowCount;
 }
 
 # Record a Smart Search indexing failure.
@@ -676,6 +696,7 @@ public isolated function deleteSectionById(int sectionId) returns int|error? {
 
         if rowCount is int && rowCount > 0 {
             _ = check dbClient->execute(deleteContentsBySectionIdQuery(sectionId));
+            _ = check dbClient->execute(removeHomeCardsForSectionQuery(sectionId));
             check commit;
         } else {
             rollback;
@@ -715,6 +736,8 @@ public isolated function deleteRoute(int routeId) returns int|error? {
 
         if rowCount is int && rowCount > 0 {
             _ = check dbClient->execute(deleteSectionsByRouteIdQuery(routeId));
+            _ = check dbClient->execute(removeHomeQuickLinksForRouteQuery(routeId));
+            _ = check dbClient->execute(removeHomeCardsForRouteQuery(routeId));
             check commit;
         } else {
             rollback;
@@ -788,9 +811,10 @@ public isolated function getRouteById(int routeId) returns types:Route|error? {
 # Get basic information of a page.
 #
 # + routePath - Route path
+# + isUser - Whether the requester is not an admin (a hidden page is then not found)
 # + return - Page details or error
-public isolated function getPageDetails(string routePath) returns types:PageResponse|error? {
-    PageResponse|error result = dbClient->queryRow(getPageDataQuery(routePath));
+public isolated function getPageDetails(string routePath, boolean isUser) returns types:PageResponse|error? {
+    PageResponse|error result = dbClient->queryRow(getPageDataQuery(routePath, isUser));
 
     if result is error {
         if result is sql:NoRowsError {
@@ -909,13 +933,14 @@ public isolated function updateSection(int sectionId, types:UpdateSectionPayload
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
 # + userEmail - User email to show pinned content section
+# + isUser - Whether the requester is not an admin (a hidden page then has no sections)
 # + return - Section id list or error
-public isolated function getSectionByRoutePath(int 'limit, int 'offset, string? routePath, string? userEmail = ())
-    returns types:Section[]|error {
+public isolated function getSectionByRoutePath(int 'limit, int 'offset, string? routePath, string? userEmail = (),
+        boolean isUser = true) returns types:Section[]|error {
 
     types:Section[] sections = [];
 
-    stream<Section, sql:Error?> resultStream = dbClient->query(getSectionByRoutePathQuery('limit, 'offset, routePath));
+    stream<Section, sql:Error?> resultStream = dbClient->query(getSectionByRoutePathQuery('limit, 'offset, routePath, isUser));
 
     check from Section {customSectionTheme, ...sectionRest} in resultStream
         do {
@@ -1683,7 +1708,8 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
     string? materialTitle = row.materialTitle;
     string? materialLink = row.materialLink;
     if contentId is int && materialTitle is string && materialLink is string {
-        card.material = {contentId, title: materialTitle, link: materialLink, 'type: row.materialType ?: ""};
+        card.material = {contentId, title: materialTitle, link: materialLink, 'type: row.materialType ?: "",
+            available: row.materialAvailable == 1};
     }
     return card;
 }
@@ -1692,23 +1718,39 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
 #
 # + layout - The layout to publish
 # + publishedBy - Email of the admin publishing it
-# + return - Error or nil
-public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy) returns error? {
+# + basedOn - When the layout the admin started from was published, or "none" if there was none; nil skips the check
+# + return - Error or nil; StaleHomeLayoutError when someone else published after that
+public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy, string? basedOn = ())
+        returns error? {
     transaction {
-        _ = check dbClient->execute(`DELETE FROM home_page_section`);
-        _ = check dbClient->execute(`DELETE FROM home_page_quick_link`);
-        _ = check dbClient->execute(`DELETE FROM home_page_card`);
-        foreach int i in 0 ..< layout.sections.length() {
-            _ = check dbClient->execute(insertHomeSectionQuery(i, layout.sections[i]));
+        error? refusal = ();
+        if basedOn is string {
+            string|error current = dbClient->queryRow(getHomeLayoutPublishedAtForUpdateQuery());
+            if current is error && current !is sql:NoRowsError {
+                refusal = current;
+            } else if (current is string ? current : "none") != basedOn {
+                refusal = error StaleHomeLayoutError("Someone else published a newer Home layout.");
+            }
         }
-        foreach int i in 0 ..< layout.quick.extra.length() {
-            _ = check dbClient->execute(insertHomeQuickLinkQuery(i, layout.quick.extra[i]));
+        if refusal is () {
+            _ = check dbClient->execute(`DELETE FROM home_page_section`);
+            _ = check dbClient->execute(`DELETE FROM home_page_quick_link`);
+            _ = check dbClient->execute(`DELETE FROM home_page_card`);
+            foreach int i in 0 ..< layout.sections.length() {
+                _ = check dbClient->execute(insertHomeSectionQuery(i, layout.sections[i]));
+            }
+            foreach int i in 0 ..< layout.quick.extra.length() {
+                _ = check dbClient->execute(insertHomeQuickLinkQuery(i, layout.quick.extra[i]));
+            }
+            foreach int i in 0 ..< layout.today.length() {
+                _ = check dbClient->execute(insertHomeCardQuery(i, layout.today[i]));
+            }
+            _ = check dbClient->execute(saveHomeLayoutInfoQuery(publishedBy));
+            check commit;
+        } else {
+            rollback;
+            return refusal;
         }
-        foreach int i in 0 ..< layout.today.length() {
-            _ = check dbClient->execute(insertHomeCardQuery(i, layout.today[i]));
-        }
-        _ = check dbClient->execute(saveHomeLayoutInfoQuery(publishedBy));
-        check commit;
     }
 }
 
@@ -2025,4 +2067,19 @@ public isolated function getQuizStatusByAnswerId(int answerId) returns QuizStatu
     int quizId = quizIdRow.quizId;
     Quiz quiz = check dbClient->queryRow(getQuizByIdQuery(quizId));
     return quiz.status;
+}
+
+# List the Home quick links and cards that go when a page, section or content is deleted.
+#
+# + routeId - A page, with its child pages and their contents
+# + sectionId - A section and its contents
+# + contentId - A content
+# + return - One line for each, or error
+public isolated function getHomeUsage(int? routeId, int? sectionId, int? contentId) returns string[]|error {
+    sql:ParameterizedQuery query = routeId is int ? getHomeUsageForRouteQuery(routeId)
+        : sectionId is int ? getHomeUsageForSectionQuery(sectionId)
+        : getHomeUsageForContentQuery(contentId ?: 0);
+    stream<HomeUsageRow, sql:Error?> rows = dbClient->query(query);
+    return from HomeUsageRow row in rows
+        select row.label;
 }

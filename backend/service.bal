@@ -211,12 +211,22 @@ service http:InterceptableService / on new http:Listener(9090) {
     # Get all routePaths from database.
     #
     # + routePath - Route path
+    # + ctx - Request context
     # + return - Route path list or http status code
-    resource function get routes(string? routePath)
+    resource function get routes(http:RequestContext ctx, string? routePath)
         returns types:RouteResponse[]|types:PageResponse|http:NotFound|http:InternalServerError {
 
         if routePath is string {
-            types:PageResponse|error? result = database:getPageDetails(routePath);
+            string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+            if userGroups is error {
+                log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+                return <http:InternalServerError>{
+                    body: constants:GET_USER_ROLE_ERROR
+                };
+            }
+            boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+            types:PageResponse|error? result = database:getPageDetails(routePath, isUser);
 
             if result is error {
                 string customError = "Error while getting page details";
@@ -1172,7 +1182,16 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
-        types:Section[]|error dbSections = database:getSectionByRoutePath('limit, offset, routePath, userEmail);
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        types:Section[]|error dbSections = database:getSectionByRoutePath('limit, offset, routePath, userEmail, isUser);
         if dbSections is error {
             log:printError("Error while fetching sections for route path.", dbSections);
             return <http:InternalServerError>{
@@ -2981,9 +3000,11 @@ service http:InterceptableService / on new http:Listener(9090) {
     #
     # + ctx - Request context
     # + layout - The layout to publish
+    # + basedOn - When the layout the admin started from was published ("none" if there was none); when it is given
+    # and a newer layout has been published since, nothing is saved and the answer is 409
     # + return - Success or an error
-    resource function put admin/home\-layout(http:RequestContext ctx, types:HomeLayout layout)
-        returns http:Ok|http:Forbidden|http:BadRequest|http:InternalServerError {
+    resource function put admin/home\-layout(http:RequestContext ctx, types:HomeLayout layout, string? basedOn)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:Conflict|http:InternalServerError {
 
         string|error userEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
         if userEmail is error {
@@ -3006,6 +3027,26 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:BadRequest>{body: {message: invalid}};
         }
 
+        // A quick link or card must open a page that still exists: an editor opened before a page was deleted would otherwise bring it back.
+        string[] pagePaths = [...layout.quick.extra];
+        foreach types:HomeLayoutCard card in layout.today {
+            string? cardPath = card.pagePath;
+            if cardPath is string {
+                pagePaths.push(cardPath);
+            }
+        }
+        foreach string pagePath in pagePaths {
+            boolean|error livePage = database:isLiveRoutePath(pagePath);
+            if livePage is error {
+                string customError = "Error while checking a page of the Home layout";
+                log:printError(customError, livePage);
+                return <http:InternalServerError>{body: {message: customError}};
+            }
+            if !livePage {
+                return <http:BadRequest>{body: {message: "A quick link or card opens a page that doesn't exist any more. Remove it, then publish again."}};
+            }
+        }
+
         foreach types:HomeLayoutCard card in layout.today {
             types:HomeLayoutMaterial? material = card.material;
             if material is types:HomeLayoutMaterial {
@@ -3021,13 +3062,51 @@ service http:InterceptableService / on new http:Listener(9090) {
             }
         }
 
-        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii());
+        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii(), basedOn);
+        if saved is database:StaleHomeLayoutError {
+            return <http:Conflict>{body: {message: "Someone else published a newer Home layout. Load it again, then make your changes again."}};
+        }
         if saved is error {
             string customError = "Error while publishing the Home layout";
             log:printError(customError, saved);
             return <http:InternalServerError>{body: {message: customError}};
         }
         return http:OK;
+    }
+
+    # List what Home shows for a page, section or content, so the admin is warned before it is deleted (admin only).
+    # Give exactly one of routeId, sectionId or contentId.
+    #
+    # + ctx - Request context
+    # + routeId - A page, counting its child pages and their contents
+    # + sectionId - A section, counting its contents
+    # + contentId - A content
+    # + return - The quick links and cards that would be removed, or an error
+    resource function get admin/home\-usage(http:RequestContext ctx, int? routeId, int? sectionId, int? contentId)
+        returns types:HomeUsage|http:Forbidden|http:BadRequest|http:InternalServerError {
+
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+        if !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups) {
+            log:printError(constants:UNAUTHORIZED_ACCESS_ERROR);
+            return http:FORBIDDEN;
+        }
+
+        int given = (routeId is int ? 1 : 0) + (sectionId is int ? 1 : 0) + (contentId is int ? 1 : 0);
+        if given != 1 {
+            return <http:BadRequest>{body: {message: "Give exactly one of routeId, sectionId or contentId."}};
+        }
+
+        string[]|error items = database:getHomeUsage(routeId, sectionId, contentId);
+        if items is error {
+            string customError = "Error while checking where Home uses this";
+            log:printError(customError, items);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return {items};
     }
 
     # Get the contents the current user last opened and verified viewing, newest first.

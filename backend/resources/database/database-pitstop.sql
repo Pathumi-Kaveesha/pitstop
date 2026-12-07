@@ -514,3 +514,45 @@ CREATE TABLE IF NOT EXISTS `must_read_content` (
   KEY `must_read_content_marked_at` (`marked_at`),
   CONSTRAINT `must_read_content_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
 );
+
+-- Fix: a page under a parent whose address is over 101 characters failed with "Data too long". A recursive query keeps the width of its
+-- first part for every row, so that part is cast to the column's width (300), and the variable is widened to match.
+DROP TRIGGER IF EXISTS before_route_insert;
+DELIMITER //
+CREATE TRIGGER before_route_insert 
+BEFORE INSERT ON route 
+FOR EACH ROW 
+BEGIN
+    DECLARE route_var VARCHAR(300);
+    IF new.parent_id = 1 THEN
+         SET NEW.route_path = CONCAT('/', NEW.label);
+    ELSE 
+        WITH recursive RecursivePaths AS (
+                SELECT
+                    route_id,
+                    parent_id,
+                    CAST(CONCAT('/', label) AS CHAR(300)) AS route_path,
+                    label
+                FROM
+                    route
+                WHERE 
+                    parent_id = 1
+            UNION ALL
+                SELECT
+                    r.route_id,
+                    r.parent_id,
+                    CONCAT(rp.route_path, '/', r.label) AS route_path,
+                    r.label
+                FROM
+                    route r
+                JOIN RecursivePaths rp 
+                ON r.parent_id = rp.route_id
+        )
+    SELECT route_path INTO route_var
+	FROM RecursivePaths
+	WHERE route_id = new.parent_id;
+        SET NEW.route_path = CONCAT(route_var, '/', NEW.label);
+    END IF;
+END;
+//
+DELIMITER ;

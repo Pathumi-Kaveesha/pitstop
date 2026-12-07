@@ -669,6 +669,11 @@ isolated function buildDateRangePredicates(string? startDate, string? endDate, i
     return query;
 }
 
+# Leaves out what admins and analytics viewers did. Each event records, when it is saved, whether its user was one of them.
+#
+# + return - SQL query fragment, for a query that reads the activity log as `l`
+isolated function buildNonAdminPredicate() returns sql:ParameterizedQuery => ` AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isAdmin')), 'false') != 'true' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isAnalyticsViewer')), 'false') != 'true'`;
+
 # Constructs parameterized SQL predicate for regional team filtering (supports multi-select).
 #
 # + region - Optional comma-separated region or team names
