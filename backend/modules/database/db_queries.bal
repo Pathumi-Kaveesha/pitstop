@@ -1586,29 +1586,22 @@ isolated function clearSmartSearchIndexedAtQuery(int contentId) returns sql:Para
     UPDATE content SET smart_search_indexed_at = NULL WHERE content_id = ${contentId}
 `;
 
-# Condition that is true when the given page, or any page above it (up to seven levels), is hidden.
-# A hidden page hides everything under it, but only the page and its direct children carry the flag.
+# Condition that is true when the given page is hidden, or any page above it is, at any depth.
+# A hidden page hides everything under it, but only the page and its direct children carry the flag, and a page added later under a
+# hidden page carries none: so every page under a hidden one is found by walking down from the hidden pages. The walk does not use
+# the outer row, so the database works it out once per query, not once per content.
 #
 # + routeExpr - SQL expression for the page's route id
 # + return - SQL condition
 isolated function pageOrAncestorHidden(sql:ParameterizedQuery routeExpr) returns sql:ParameterizedQuery {
-    return sql:queryConcat(`
-        EXISTS (
-            SELECT 1
-            FROM route r0
-            LEFT JOIN route r1 ON r1.route_id = r0.parent_id
-            LEFT JOIN route r2 ON r2.route_id = r1.parent_id
-            LEFT JOIN route r3 ON r3.route_id = r2.parent_id
-            LEFT JOIN route r4 ON r4.route_id = r3.parent_id
-            LEFT JOIN route r5 ON r5.route_id = r4.parent_id
-            LEFT JOIN route r6 ON r6.route_id = r5.parent_id
-            WHERE r0.route_id = `, routeExpr, `
-              AND (COALESCE(r0.isRouteVisible, 1) = 0 OR COALESCE(r1.isRouteVisible, 1) = 0
-                OR COALESCE(r2.isRouteVisible, 1) = 0 OR COALESCE(r3.isRouteVisible, 1) = 0
-                OR COALESCE(r4.isRouteVisible, 1) = 0 OR COALESCE(r5.isRouteVisible, 1) = 0
-                OR COALESCE(r6.isRouteVisible, 1) = 0)
-        )
-    `);
+    return sql:queryConcat(`(`, routeExpr, ` IS NOT NULL AND `, routeExpr, ` IN (
+            WITH RECURSIVE hidden_route AS (
+                SELECT hr0.route_id FROM route hr0 WHERE COALESCE(hr0.isRouteVisible, 1) = 0
+                UNION ALL
+                SELECT hr1.route_id FROM route hr1 JOIN hidden_route hp ON hr1.parent_id = hp.route_id
+            )
+            SELECT route_id FROM hidden_route
+        ))`);
 }
 
 # Condition that is true when the content `c` is not on a hidden page (a page with no hidden page above it).
