@@ -1744,13 +1744,31 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
 public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy, string? basedOn = ())
         returns error? {
     transaction {
-        error? refusal = ();
-        if basedOn is string {
+        // The page tree is locked first, like a page delete or move does, so a page cannot be deleted between the check of the pages
+        // below and the save: its Home links would otherwise be put back after the delete had removed them.
+        error? refusal = lockRouteTree();
+        if refusal is () && basedOn is string {
             string|error current = dbClient->queryRow(getHomeLayoutPublishedAtForUpdateQuery());
             if current is error && current !is sql:NoRowsError {
                 refusal = current;
             } else if (current is string ? current : "none") != basedOn {
                 refusal = error StaleHomeLayoutError("Someone else published a newer Home layout.");
+            }
+        }
+        if refusal is () {
+            string[] pagePaths = [...layout.quick.extra];
+            foreach types:HomeLayoutCard card in layout.today {
+                string? cardPath = card.pagePath;
+                if cardPath is string {
+                    pagePaths.push(cardPath);
+                }
+            }
+            foreach string pagePath in pagePaths {
+                int matches = check dbClient->queryRow(liveRoutePathQuery(pagePath));
+                if matches == 0 {
+                    refusal = error MissingHomePageError("A quick link or card opens a page that doesn't exist any more.");
+                    break;
+                }
             }
         }
         if refusal is () {

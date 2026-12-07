@@ -3099,6 +3099,9 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii(), basedOn);
+        if saved is database:MissingHomePageError {
+            return <http:BadRequest>{body: {message: "A quick link or card opens a page that doesn't exist any more. Remove it, then publish again."}};
+        }
         if saved is database:StaleHomeLayoutError {
             return <http:Conflict>{body: {message: "Someone else published a newer Home layout. Load it again, then make your changes again."}};
         }

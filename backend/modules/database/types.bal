@@ -1262,3 +1262,6 @@ public type DuplicateRouteError distinct error;
 
 # A Home layout publish based on a layout that someone else has since replaced.
 public type StaleHomeLayoutError distinct error;
+
+# A quick link or card of a Home layout opens a page that does not exist any more.
+public type MissingHomePageError distinct error;
