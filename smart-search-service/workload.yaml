@@ -1,0 +1,12 @@
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: sales-pitstop-smart-search-service
+endpoints:
+- name: smart-search
+  displayName: Smart Search Service
+  port: 8001
+  type: HTTP
+  basePath: /
+  visibility:
+  - project
+  schemaFile: openapi.yaml
