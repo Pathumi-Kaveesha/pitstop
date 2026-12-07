@@ -3548,6 +3548,8 @@ isolated function insertHomeCardQuery(int sortOrder, types:HomeLayoutCard card) 
 }
 
 # Query to record who published the Home layout and when, replacing the record before it.
+# The time always moves on by at least a second from the one before, so two publishes in the same second still have different times:
+# the time is what an editor sends back to say which layout it started from.
 #
 # + publishedBy - Email of the admin publishing it
 # + return - SQL parameterized query
@@ -3556,7 +3558,7 @@ isolated function saveHomeLayoutInfoQuery(string publishedBy) returns sql:Parame
     VALUES (1, ${publishedBy})
     ON DUPLICATE KEY UPDATE
         published_by = VALUES(published_by),
-        published_at = CURRENT_TIMESTAMP
+        published_at = GREATEST(CURRENT_TIMESTAMP, DATE_ADD(published_at, INTERVAL 1 SECOND))
 `;
 
 # Query to get all customer testimonials (admin view).
