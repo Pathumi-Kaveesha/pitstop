@@ -2660,8 +2660,9 @@ isolated function getCustomButtonByIdQuery(int buttonId) returns sql:Parameteriz
 # + userEmail - User email for like status
 # + limit - Number of contents to retrieve
 # + offset - Number of contents to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offset)
+isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns sql:ParameterizedQuery {
 
     return sql:queryConcat(`
@@ -2715,7 +2716,7 @@ isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offs
         AND c.is_visible = 1
         AND c.is_reused = 0
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
     GROUP BY 
         c.content_id,
         c.section_id,
@@ -2770,8 +2771,11 @@ isolated function unpinContentsQuery(types:PinContents pinContents) returns sql:
 # + userEmail - User email
 # + limit - Number of records to retrieve
 # + offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offset) returns sql:ParameterizedQuery {
+isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offset, boolean isUser)
+    returns sql:ParameterizedQuery {
+
     return sql:queryConcat(`
     SELECT
         c.content_id,
@@ -2826,7 +2830,7 @@ isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offs
         pc.user_email = ${userEmail}
         AND c.is_deleted = false
         AND c.is_visible = 1
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
     GROUP BY 
         c.content_id,
         c.section_id,
@@ -2853,8 +2857,9 @@ isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offs
 # Query to check if user has any pinned content.
 #
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getPinnedContentIdsQuery(string userEmail) returns sql:ParameterizedQuery {
+isolated function getPinnedContentIdsQuery(string userEmail, boolean isUser) returns sql:ParameterizedQuery {
     return sql:queryConcat(`
     SELECT 
         pc.content_id
@@ -2866,7 +2871,7 @@ isolated function getPinnedContentIdsQuery(string userEmail) returns sql:Paramet
         pc.user_email = ${userEmail}
         AND c.is_deleted = false
         AND c.is_visible = 1
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
 `);
 }
 
@@ -2913,7 +2918,7 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
           AND c.is_visible = 1
           AND c.is_reused = 0
           AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
-          AND `, contentOnVisiblePage(), `
+          AND `, contentOnVisiblePageForUser(filter.isUser), `
     `);
 
     if filter.mode == TEXT && filter.text is string {
@@ -2986,7 +2991,7 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
                 FROM content c
                 WHERE c.description IN (`, sql:arrayFlattenQuery(values), `)
                   AND c.is_deleted = false AND c.is_visible = 1 AND c.is_reused = 0
-                  AND `, contentOnVisiblePage(), `
+                  AND `, contentOnVisiblePageForUser(filter.isUser), `
                 GROUP BY c.description
             `);
 
@@ -3047,8 +3052,9 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'offset)
+isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns sql:ParameterizedQuery {
 
     return sql:queryConcat(`
@@ -3091,7 +3097,7 @@ isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'o
     WHERE
         c.is_deleted = false
         AND c.is_visible = 1
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
         AND c.tags IS NOT NULL
         AND c.tags <> ''
         AND EXISTS (
@@ -3162,8 +3168,9 @@ isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'o
 #
 # + lookbackDays - Number of past days to look at
 # + candidatesCount - Maximum number of content names to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesCount)
+isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesCount, boolean isUser)
     returns sql:ParameterizedQuery {
 
     return sql:queryConcat(`
@@ -3183,7 +3190,7 @@ isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesC
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
         AND c.description IS NOT NULL
         AND c.description != ''
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
     GROUP BY
         c.description
     ORDER BY
@@ -3200,8 +3207,9 @@ isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesC
 # + userEmail - User email
 # + lookbackDays - Number of past days to look at
 # + rowLimit - Maximum number of different searches and contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int rowLimit)
+isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int rowLimit, boolean isUser)
     returns sql:ParameterizedQuery {
 
     return sql:queryConcat(`
@@ -3230,7 +3238,7 @@ isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int
             AND c.is_visible = 1
             AND c.is_reused = 0
             AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
-            AND `, contentOnVisiblePage(), `
+            AND `, contentOnVisiblePageForUser(isUser), `
         WHERE
             l.user_email = ${userEmail}
             AND l.event_timestamp >= DATE_SUB(NOW(), INTERVAL ${lookbackDays} DAY)
@@ -3257,8 +3265,9 @@ isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int
 #
 # + userEmail - User email, lower case as it is stored in the activity log
 # + 'limit - Maximum number of contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit)
+isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit, boolean isUser)
     returns sql:ParameterizedQuery {
 
     return sql:queryConcat(`
@@ -3272,7 +3281,7 @@ isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit)
         AND c.is_visible = 1
         AND c.is_reused = 0
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
     WHERE
         l.user_email = ${userEmail}
         AND l.event_type = 'VIEW'
@@ -4515,8 +4524,9 @@ isolated function getAnswersByQuizIdQuery(int quizId) returns sql:ParameterizedQ
 #
 # + 'limit - Maximum number of contents to return
 # + 'offset - Number of contents to skip
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getMustReadIdsQuery(int 'limit, int 'offset) returns sql:ParameterizedQuery {
+isolated function getMustReadIdsQuery(int 'limit, int 'offset, boolean isUser) returns sql:ParameterizedQuery {
     return sql:queryConcat(`
     SELECT
         m.content_id
@@ -4528,7 +4538,7 @@ isolated function getMustReadIdsQuery(int 'limit, int 'offset) returns sql:Param
         AND c.is_visible = 1
         AND c.is_reused = 0
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
-        AND `, contentOnVisiblePage(), `
+        AND `, contentOnVisiblePageForUser(isUser), `
     ORDER BY
         m.marked_at DESC,
         m.content_id DESC

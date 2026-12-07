@@ -34,18 +34,20 @@ const SEARCH = "SEARCH";
 
 # Get the names of the contents that most users viewed recently.
 #
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Array of unique trending content names (highest number of viewers first) or error
-public isolated function processTrendingContents() returns string[]|error {
-    return database:getTrendingContentNames(ACTIVITY_LOOKBACK_DAYS, TRENDING_CANDIDATES_COUNT);
+public isolated function processTrendingContents(boolean isUser) returns string[]|error {
+    return database:getTrendingContentNames(ACTIVITY_LOOKBACK_DAYS, TRENDING_CANDIDATES_COUNT, isUser);
 }
 
 # Process recent activity of a user to extract searched keywords and viewed content names.
 #
 # + email - Email of the user
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Visit summary or error
-public isolated function processRecentActivityForUser(string email) returns VisitSummary|error {
+public isolated function processRecentActivityForUser(string email, boolean isUser) returns VisitSummary|error {
     database:RecentActivityRow[] rows =
-        check database:getRecentActivity(email, ACTIVITY_LOOKBACK_DAYS, RECENT_ACTIVITY_ROWS_COUNT);
+        check database:getRecentActivity(email, ACTIVITY_LOOKBACK_DAYS, RECENT_ACTIVITY_ROWS_COUNT, isUser);
     int processedActivitiesCount = 0;
     string[] searchedKeywords = [];
     string[] viewedContentNames = [];

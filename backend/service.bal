@@ -1218,11 +1218,11 @@ service http:InterceptableService / on new http:Listener(9090) {
             });
 
             if userEmail is string {
-                analytics:VisitSummary|error hasSuggested = analytics:processRecentActivityForUser(userEmail);
+                analytics:VisitSummary|error hasSuggested = analytics:processRecentActivityForUser(userEmail, isUser);
                 boolean hasSuggestedContent = hasSuggested is analytics:VisitSummary;
 
                 boolean|error hasSuggestedFromPinned = database:hasSuggestedContentFromPinnedContents(
-                userEmail, suggestedContentsLimit, suggestedContentsThreshold);
+                userEmail, suggestedContentsLimit, suggestedContentsThreshold, isUser);
 
                 if hasSuggested is error {
                     log:printError("Error processing recent activity for suggested content.", hasSuggested);
@@ -1250,7 +1250,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                     });
                 }
 
-                boolean|error hasPinned = database:hasPinnedContent(userEmail);
+                boolean|error hasPinned = database:hasPinnedContent(userEmail, isUser);
                 if hasPinned is error {
                     log:printError("Error checking pinned content.", hasPinned);
                 } else if hasPinned == true {
@@ -1326,18 +1326,18 @@ service http:InterceptableService / on new http:Listener(9090) {
 
         if sectionId is int {
             if sectionId == RECENT_CONTENT_SECTION_ID {
-                contents = database:getRecentContents(userEmail, recentContentsLimit, 0);
+                contents = database:getRecentContents(userEmail, recentContentsLimit, 0, isUser);
             } else if sectionId == PINNED_CONTENT_SECTION_ID {
-                contents = database:getPinnedContents(userEmail, 'limit, 'offset);
+                contents = database:getPinnedContents(userEmail, 'limit, 'offset, isUser);
             } else if sectionId == SUGGESTED_CONTENT_SECTION_ID {
-                analytics:VisitSummary|error visitSummary = analytics:processRecentActivityForUser(userEmail);
+                analytics:VisitSummary|error visitSummary = analytics:processRecentActivityForUser(userEmail, isUser);
                 if visitSummary is error {
                     log:printWarn("Analytics unavailable. Using fallback suggestions", userEmail = userEmail);
-                    contents = database:getSuggestionsFromPinnedContents(userEmail, suggestedContentsLimit, 0);
+                    contents = database:getSuggestionsFromPinnedContents(userEmail, suggestedContentsLimit, 0, isUser);
                 } else {
                     log:printDebug("Analytics data loaded for suggested section", userEmail = userEmail);
                     contents = database:getSuggestionsFromRecentActivity(userEmail, visitSummary.searchedKeywords,
-                        visitSummary.viewedContentNames, suggestedContentsLimit, 0);
+                        visitSummary.viewedContentNames, suggestedContentsLimit, 0, isUser);
                 }
             } else {
                 boolean|error? exists = database:checkSectionExists((), (), sectionId);
@@ -1388,8 +1388,17 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
         types:ContentResponse[]|error contentResponse =
-        database:getPinnedContents(userEmail, 'limit, 'offset);
+        database:getPinnedContents(userEmail, 'limit, 'offset, isUser);
 
         if contentResponse is error {
             string customError = "Error while fetching pinned contents.";
@@ -2058,7 +2067,16 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
-        types:ContentResponse[]|error contentResponse = database:getContentsByText(userInput, userEmail);
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: constants:GET_USER_ROLE_ERROR
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        types:ContentResponse[]|error contentResponse = database:getContentsByText(userInput, userEmail, isUser);
         if contentResponse is error {
             log:printError(constants:GET_CONTENTS_BY_TEXT_ERROR, contentResponse);
             return <http:InternalServerError>{
@@ -2339,7 +2357,16 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
-        types:ContentResponse[]|error contentResponse = database:getContentsByTags(inputTags, userEmail);
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: constants:GET_USER_ROLE_ERROR
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        types:ContentResponse[]|error contentResponse = database:getContentsByTags(inputTags, userEmail, isUser);
         if contentResponse is error {
             log:printError(constants:GET_CONTENTS_BY_TAGS_ERROR, contentResponse);
             return <http:InternalServerError>{
@@ -2909,7 +2936,16 @@ service http:InterceptableService / on new http:Listener(9090) {
         if userEmail is error {
             return <http:InternalServerError>{body: constants:GET_USER_ID_ERROR};
         }
-        string[]|error trendingContentNames = analytics:processTrendingContents();
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        string[]|error trendingContentNames = analytics:processTrendingContents(isUser);
         if trendingContentNames is error {
             string customError = "Error while processing trending contents";
             log:printError(customError, trendingContentNames);
@@ -2920,7 +2956,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             return [];
         }
 
-        types:ContentResponse[]|error result = database:getTrendingContents(userEmail, trendingContentNames);
+        types:ContentResponse[]|error result = database:getTrendingContents(userEmail, trendingContentNames, isUser);
 
         if result is error {
             string customError = "Error while fetching trending contents";
@@ -3123,8 +3159,17 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
         }
 
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
         int boundedLimit = 'limit < 1 ? 1 : ('limit > MAX_RECENTLY_VIEWED_LIMIT ? MAX_RECENTLY_VIEWED_LIMIT : 'limit);
-        types:ContentResponse[]|error result = database:getRecentlyViewedContents(userEmail, boundedLimit);
+        types:ContentResponse[]|error result = database:getRecentlyViewedContents(userEmail, boundedLimit, isUser);
         if result is error {
             string customError = "Error while fetching recently viewed contents";
             log:printError(customError, result);
@@ -3149,8 +3194,17 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
         }
 
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
         int boundedLimit = 'limit < 1 ? 1 : ('limit > MAX_MUST_READS_LIMIT ? MAX_MUST_READS_LIMIT : 'limit);
-        types:ContentResponse[]|error result = database:getMustReadContents(userEmail, boundedLimit, offset < 0 ? 0 : offset);
+        types:ContentResponse[]|error result = database:getMustReadContents(userEmail, boundedLimit, offset < 0 ? 0 : offset, isUser);
         if result is error {
             string customError = "Error while fetching must-read contents";
             log:printError(customError, result);

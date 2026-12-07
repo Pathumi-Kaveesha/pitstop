@@ -832,7 +832,8 @@ public isolated function getPageDetails(string routePath, boolean isUser) return
         convertedTheme = convertedCustomPageTheme;
     }
 
-    types:ContentResponse[]|error routeContents = getContents(false, DEFAULT_CONTENTS_LIMIT,
+    // Link tiles are filtered like every other content: ordinary people are not sent a retired one, admins are.
+    types:ContentResponse[]|error routeContents = getContents(isUser, DEFAULT_CONTENTS_LIMIT,
             DEFAULT_CONTENTS_OFFSET, (), routeId, "");
     if routeContents is error {
         log:printWarn("Could not fetch route contents", routeId = routeId);
@@ -1026,8 +1027,9 @@ public isolated function getCommentsByContentId(int contentId) returns types:Com
 #
 # + userInput - User input
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Contents or error
-public isolated function getContentsByText(string userInput, string userEmail)
+public isolated function getContentsByText(string userInput, string userEmail, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
@@ -1035,6 +1037,7 @@ public isolated function getContentsByText(string userInput, string userEmail)
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TEXT,
         text,
         'limit: DEFAULT_CONTENTS_LIMIT,
@@ -1056,14 +1059,16 @@ public isolated function getContentsByText(string userInput, string userEmail)
 #
 # + inputTags - Input tags
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Contents or error
-public isolated function getContentsByTags(string[] inputTags, string userEmail)
+public isolated function getContentsByTags(string[] inputTags, string userEmail, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TAGS,
         tags: inputTags,
         'limit: DEFAULT_CONTENTS_LIMIT,
@@ -1300,13 +1305,14 @@ public isolated function getCustomButton(int buttonId) returns CustomButton|erro
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Recent contents or error
-public isolated function getRecentContents(string userEmail, int 'limit, int 'offset)
+public isolated function getRecentContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
     stream<ContentResponse, sql:Error?> resultStream = dbClient->query(
-        getRecentContentsQuery(userEmail, 'limit, 'offset));
+        getRecentContentsQuery(userEmail, 'limit, 'offset, isUser));
 
     check from ContentResponse {customContentTheme, tags, ...contentRest} in resultStream
         do {
@@ -1340,13 +1346,14 @@ public isolated function unpinContents(types:PinContents pinContents) returns er
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Pinned contents or error
-public isolated function getPinnedContents(string userEmail, int 'limit, int 'offset)
+public isolated function getPinnedContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
     stream<PinnedContentResponse, sql:Error?> resultStream = dbClient->query(
-        getPinnedContentsQuery(userEmail, 'limit, 'offset));
+        getPinnedContentsQuery(userEmail, 'limit, 'offset, isUser));
 
     check from PinnedContentResponse row in resultStream
         do {
@@ -1363,9 +1370,10 @@ public isolated function getPinnedContents(string userEmail, int 'limit, int 'of
 # Check if user has any pinned content.
 #
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Boolean indicating if user has pinned content or error
-public isolated function hasPinnedContent(string userEmail) returns boolean|error {
-    stream<ContentIdResponse, sql:Error?> resultStream = dbClient->query(getPinnedContentIdsQuery(userEmail));
+public isolated function hasPinnedContent(string userEmail, boolean isUser) returns boolean|error {
+    stream<ContentIdResponse, sql:Error?> resultStream = dbClient->query(getPinnedContentIdsQuery(userEmail, isUser));
 
     ContentIdResponse[] ids = check from ContentIdResponse id in resultStream
         select id;
@@ -1376,8 +1384,9 @@ public isolated function hasPinnedContent(string userEmail) returns boolean|erro
 #
 # + userEmail - User email 
 # + names - Names of trending contents
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Array of ContentResponse or error
-public isolated function getTrendingContents(string userEmail, string[] names)
+public isolated function getTrendingContents(string userEmail, string[] names, boolean isUser)
     returns types:ContentResponse[]|error {
 
     if names.length() == 0 {
@@ -1389,6 +1398,7 @@ public isolated function getTrendingContents(string userEmail, string[] names)
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TRENDING,
         trendingDescriptions: names,
         'limit: DEFAULT_TRENDING_CONTENTS_LIMIT,
@@ -1411,13 +1421,14 @@ public isolated function getTrendingContents(string userEmail, string[] names)
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Suggested contents or error
-public isolated function getSuggestionsFromPinnedContents(string userEmail, int 'limit, int 'offset)
+public isolated function getSuggestionsFromPinnedContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
     stream<ContentResponse, sql:Error?> resultStream = dbClient->query(
-        getSuggestedContentsQuery(userEmail, 'limit, 'offset));
+        getSuggestedContentsQuery(userEmail, 'limit, 'offset, isUser));
 
     check from ContentResponse {customContentTheme, tags, ...contentRest} in resultStream
         do {
@@ -1435,14 +1446,16 @@ public isolated function getSuggestionsFromPinnedContents(string userEmail, int 
 # + searchedKeywords - Keywords to search in description/note
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Contents or error
 public isolated function getContentsByTagsAndKeywords(string userEmail, string[] tags, string[] searchedKeywords,
-        int 'limit, int 'offset) returns types:ContentResponse[]|error {
+        int 'limit, int 'offset, boolean isUser) returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TAGS_AND_KEYWORDS,
         tags,
         keywords: searchedKeywords
@@ -1467,31 +1480,33 @@ public isolated function getContentsByTagsAndKeywords(string userEmail, string[]
 # + viewedContentNames - Names of contents recently viewed by the user
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Suggested contents or error
 public isolated function getSuggestionsFromRecentActivity(string userEmail, string[] searchedKeywords,
-        string[] viewedContentNames, int 'limit, int 'offset) returns types:ContentResponse[]|error {
+        string[] viewedContentNames, int 'limit, int 'offset, boolean isUser) returns types:ContentResponse[]|error {
 
     log:printDebug("Fetched analytics data", searchedKeywords = searchedKeywords,
             viewedContentNames = viewedContentNames);
 
     if searchedKeywords.length() == 0 && viewedContentNames.length() == 0 {
         log:printDebug("No recent activity from analytics");
-        return getSuggestionsFromPinnedContents(userEmail, 'limit, 'offset);
+        return getSuggestionsFromPinnedContents(userEmail, 'limit, 'offset, isUser);
     }
 
-    types:ContentResponse[] viewedBasedContents = check getViewedContents(userEmail, viewedContentNames);
+    types:ContentResponse[] viewedBasedContents = check getViewedContents(userEmail, viewedContentNames, isUser);
     string[] uniqueTags = extractUniqueTags(viewedBasedContents);
-    types:ContentResponse[] relatedContents = check getRelatedContents(userEmail, uniqueTags, searchedKeywords, 'limit);
+    types:ContentResponse[] relatedContents = check getRelatedContents(userEmail, uniqueTags, searchedKeywords, 'limit, isUser);
 
-    return mergeAndDeduplicateContents(viewedBasedContents, relatedContents, userEmail, 'limit);
+    return mergeAndDeduplicateContents(viewedBasedContents, relatedContents, userEmail, 'limit, isUser);
 }
 
 # Get contents based on viewed content names.
 #
 # + userEmail - User email
 # + viewedContentNames - Names of viewed contents
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Viewed based contents or error
-isolated function getViewedContents(string userEmail, string[] viewedContentNames)
+isolated function getViewedContents(string userEmail, string[] viewedContentNames, boolean isUser)
     returns types:ContentResponse[]|error {
 
     if viewedContentNames.length() == 0 {
@@ -1503,6 +1518,7 @@ isolated function getViewedContents(string userEmail, string[] viewedContentName
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TRENDING,
         trendingDescriptions: viewedContentNames
     };
@@ -1523,10 +1539,11 @@ isolated function getViewedContents(string userEmail, string[] viewedContentName
 #
 # + lookbackDays - Number of past days to look at
 # + candidatesCount - Maximum number of content names to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Content names, most viewed first, or error
-public isolated function getTrendingContentNames(int lookbackDays, int candidatesCount) returns string[]|error {
+public isolated function getTrendingContentNames(int lookbackDays, int candidatesCount, boolean isUser) returns string[]|error {
     stream<ViewedContentName, sql:Error?> resultStream =
-        dbClient->query(getTrendingContentNamesQuery(lookbackDays, candidatesCount));
+        dbClient->query(getTrendingContentNamesQuery(lookbackDays, candidatesCount, isUser));
 
     return from ViewedContentName row in resultStream
         select row.description;
@@ -1537,12 +1554,13 @@ public isolated function getTrendingContentNames(int lookbackDays, int candidate
 # + userEmail - User email
 # + lookbackDays - Number of past days to look at
 # + rowLimit - Maximum number of different searches and contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Recent activity rows, newest first, or error
-public isolated function getRecentActivity(string userEmail, int lookbackDays, int rowLimit)
+public isolated function getRecentActivity(string userEmail, int lookbackDays, int rowLimit, boolean isUser)
     returns RecentActivityRow[]|error {
 
     stream<RecentActivityRow, sql:Error?> resultStream =
-        dbClient->query(getRecentActivityQuery(userEmail.trim().toLowerAscii(), lookbackDays, rowLimit));
+        dbClient->query(getRecentActivityQuery(userEmail.trim().toLowerAscii(), lookbackDays, rowLimit, isUser));
 
     return from RecentActivityRow row in resultStream
         select row;
@@ -1552,28 +1570,30 @@ public isolated function getRecentActivity(string userEmail, int lookbackDays, i
 #
 # + userEmail - User email
 # + 'limit - Maximum number of contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Recently viewed contents or error
-public isolated function getRecentlyViewedContents(string userEmail, int 'limit)
+public isolated function getRecentlyViewedContents(string userEmail, int 'limit, boolean isUser)
     returns types:ContentResponse[]|error {
 
     stream<ViewedContentId, sql:Error?> idStream =
-        dbClient->query(getRecentVerifiedViewIdsQuery(userEmail.trim().toLowerAscii(), 'limit));
+        dbClient->query(getRecentVerifiedViewIdsQuery(userEmail.trim().toLowerAscii(), 'limit, isUser));
     int[] ids = check from ViewedContentId row in idStream
         select row.contentId;
     if ids.length() == 0 {
         return [];
     }
 
-    return contentsInOrder(userEmail, ids);
+    return contentsInOrder(userEmail, ids, isUser);
 }
 
 # Load the given contents with their likes and comments, in the order of the given ids. Ids with no visible content are skipped.
 #
 # + userEmail - User email, for the user's own likes
 # + ids - Content ids, in the order wanted
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - The contents in that order, or error
-isolated function contentsInOrder(string userEmail, int[] ids) returns types:ContentResponse[]|error {
-    ContentFilter filter = {userEmail, mode: CONTENT_IDS, contentIds: ids, 'limit: ids.length(), 'offset: 0};
+isolated function contentsInOrder(string userEmail, int[] ids, boolean isUser) returns types:ContentResponse[]|error {
+    ContentFilter filter = {userEmail, isUser, mode: CONTENT_IDS, contentIds: ids, 'limit: ids.length(), 'offset: 0};
     map<types:ContentResponse> byId = {};
     stream<ContentResponse, sql:Error?> resultStream = dbClient->query(searchContentsQuery(filter));
     check from ContentResponse {customContentTheme, tags, ...rest} in resultStream
@@ -1598,17 +1618,18 @@ isolated function contentsInOrder(string userEmail, int[] ids) returns types:Con
 # + userEmail - User email, for the user's own likes
 # + 'limit - Maximum number of contents to return
 # + 'offset - Number of contents to skip
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - The must-read contents or error
-public isolated function getMustReadContents(string userEmail, int 'limit, int 'offset)
+public isolated function getMustReadContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
-    stream<ViewedContentId, sql:Error?> idStream = dbClient->query(getMustReadIdsQuery('limit, 'offset));
+    stream<ViewedContentId, sql:Error?> idStream = dbClient->query(getMustReadIdsQuery('limit, 'offset, isUser));
     int[] ids = check from ViewedContentId row in idStream
         select row.contentId;
     if ids.length() == 0 {
         return [];
     }
-    return contentsInOrder(userEmail, ids);
+    return contentsInOrder(userEmail, ids, isUser);
 }
 
 # Mark a content as a must-read, or take it off.

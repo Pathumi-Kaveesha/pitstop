@@ -739,6 +739,8 @@ public type ContentFilter record {|
     string[] trendingDescriptions = [];
     # Content ids to return, for the CONTENT_IDS mode
     int[] contentIds = [];
+    # Whether the requester is not an admin; admins also see content on hidden pages
+    boolean isUser;
     # Pagination limit
     int 'limit = 10;
     # Pagination offset
