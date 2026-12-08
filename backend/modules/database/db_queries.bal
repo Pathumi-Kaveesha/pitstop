@@ -3424,7 +3424,8 @@ isolated function getHomeLayoutInfoQuery() returns sql:ParameterizedQuery => `
 `;
 
 # Query to read when the Home layout was published, and hold the row until the transaction ends. No row means nothing
-# was published.
+# was published. It must give the time written exactly as getHomeLayoutInfoQuery does (whole seconds, '%Y-%m-%d %H:%i:%s'): the
+# editor sends back what that query gave, and the two are compared as text.
 #
 # + return - SQL parameterized query
 isolated function getHomeLayoutPublishedAtForUpdateQuery() returns sql:ParameterizedQuery => `
