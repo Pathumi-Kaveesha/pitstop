@@ -87,6 +87,15 @@ public isolated function isLiveContent(int contentId) returns boolean|error {
     return matches > 0;
 }
 
+# Whether a page with this address exists and is not deleted.
+#
+# + routePath - The address of the page
+# + return - True if it does, or an error
+public isolated function isLiveRoutePath(string routePath) returns boolean|error {
+    int matches = check dbClient->queryRow(liveRoutePathQuery(routePath));
+    return matches > 0;
+}
+
 # Whether a route exists and is not deleted.
 #
 # + routeId - The route to look for
@@ -229,8 +238,19 @@ public isolated function getContents(boolean isUser, int 'limit, int 'offset, in
 # + contentId - Content ID
 # + return - Error or nil
 public isolated function deleteContentById(int contentId) returns int|error? {
-    sql:ExecutionResult result = check dbClient->execute(deleteContentByIdQuery(contentId));
-    return result.affectedRowCount;
+    int? rowCount = ();
+    transaction {
+        sql:ExecutionResult result = check dbClient->execute(deleteContentByIdQuery(contentId));
+        rowCount = result.affectedRowCount;
+
+        if rowCount is int && rowCount > 0 {
+            _ = check dbClient->execute(removeHomeCardsForContentQuery(contentId));
+            check commit;
+        } else {
+            rollback;
+        }
+    }
+    return rowCount;
 }
 
 # Record a Smart Search indexing failure.
@@ -676,6 +696,7 @@ public isolated function deleteSectionById(int sectionId) returns int|error? {
 
         if rowCount is int && rowCount > 0 {
             _ = check dbClient->execute(deleteContentsBySectionIdQuery(sectionId));
+            _ = check dbClient->execute(removeHomeCardsForSectionQuery(sectionId));
             check commit;
         } else {
             rollback;
@@ -715,6 +736,8 @@ public isolated function deleteRoute(int routeId) returns int|error? {
 
         if rowCount is int && rowCount > 0 {
             _ = check dbClient->execute(deleteSectionsByRouteIdQuery(routeId));
+            _ = check dbClient->execute(removeHomeQuickLinksForRouteQuery(routeId));
+            _ = check dbClient->execute(removeHomeCardsForRouteQuery(routeId));
             check commit;
         } else {
             rollback;
@@ -788,9 +811,10 @@ public isolated function getRouteById(int routeId) returns types:Route|error? {
 # Get basic information of a page.
 #
 # + routePath - Route path
+# + isUser - Whether the requester is not an admin (a hidden page is then not found)
 # + return - Page details or error
-public isolated function getPageDetails(string routePath) returns types:PageResponse|error? {
-    PageResponse|error result = dbClient->queryRow(getPageDataQuery(routePath));
+public isolated function getPageDetails(string routePath, boolean isUser) returns types:PageResponse|error? {
+    PageResponse|error result = dbClient->queryRow(getPageDataQuery(routePath, isUser));
 
     if result is error {
         if result is sql:NoRowsError {
@@ -808,7 +832,8 @@ public isolated function getPageDetails(string routePath) returns types:PageResp
         convertedTheme = convertedCustomPageTheme;
     }
 
-    types:ContentResponse[]|error routeContents = getContents(false, DEFAULT_CONTENTS_LIMIT,
+    // Link tiles are filtered like every other content: ordinary people are not sent a retired one, admins are.
+    types:ContentResponse[]|error routeContents = getContents(isUser, DEFAULT_CONTENTS_LIMIT,
             DEFAULT_CONTENTS_OFFSET, (), routeId, "");
     if routeContents is error {
         log:printWarn("Could not fetch route contents", routeId = routeId);
@@ -909,13 +934,14 @@ public isolated function updateSection(int sectionId, types:UpdateSectionPayload
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
 # + userEmail - User email to show pinned content section
+# + isUser - Whether the requester is not an admin (a hidden page then has no sections)
 # + return - Section id list or error
-public isolated function getSectionByRoutePath(int 'limit, int 'offset, string? routePath, string? userEmail = ())
-    returns types:Section[]|error {
+public isolated function getSectionByRoutePath(int 'limit, int 'offset, string? routePath, string? userEmail = (),
+        boolean isUser = true) returns types:Section[]|error {
 
     types:Section[] sections = [];
 
-    stream<Section, sql:Error?> resultStream = dbClient->query(getSectionByRoutePathQuery('limit, 'offset, routePath));
+    stream<Section, sql:Error?> resultStream = dbClient->query(getSectionByRoutePathQuery('limit, 'offset, routePath, isUser));
 
     check from Section {customSectionTheme, ...sectionRest} in resultStream
         do {
@@ -1001,8 +1027,9 @@ public isolated function getCommentsByContentId(int contentId) returns types:Com
 #
 # + userInput - User input
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Contents or error
-public isolated function getContentsByText(string userInput, string userEmail)
+public isolated function getContentsByText(string userInput, string userEmail, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
@@ -1010,6 +1037,7 @@ public isolated function getContentsByText(string userInput, string userEmail)
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TEXT,
         text,
         'limit: DEFAULT_CONTENTS_LIMIT,
@@ -1031,14 +1059,16 @@ public isolated function getContentsByText(string userInput, string userEmail)
 #
 # + inputTags - Input tags
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Contents or error
-public isolated function getContentsByTags(string[] inputTags, string userEmail)
+public isolated function getContentsByTags(string[] inputTags, string userEmail, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TAGS,
         tags: inputTags,
         'limit: DEFAULT_CONTENTS_LIMIT,
@@ -1275,13 +1305,14 @@ public isolated function getCustomButton(int buttonId) returns CustomButton|erro
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Recent contents or error
-public isolated function getRecentContents(string userEmail, int 'limit, int 'offset)
+public isolated function getRecentContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
     stream<ContentResponse, sql:Error?> resultStream = dbClient->query(
-        getRecentContentsQuery(userEmail, 'limit, 'offset));
+        getRecentContentsQuery(userEmail, 'limit, 'offset, isUser));
 
     check from ContentResponse {customContentTheme, tags, ...contentRest} in resultStream
         do {
@@ -1315,13 +1346,14 @@ public isolated function unpinContents(types:PinContents pinContents) returns er
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Pinned contents or error
-public isolated function getPinnedContents(string userEmail, int 'limit, int 'offset)
+public isolated function getPinnedContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
     stream<PinnedContentResponse, sql:Error?> resultStream = dbClient->query(
-        getPinnedContentsQuery(userEmail, 'limit, 'offset));
+        getPinnedContentsQuery(userEmail, 'limit, 'offset, isUser));
 
     check from PinnedContentResponse row in resultStream
         do {
@@ -1338,9 +1370,10 @@ public isolated function getPinnedContents(string userEmail, int 'limit, int 'of
 # Check if user has any pinned content.
 #
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Boolean indicating if user has pinned content or error
-public isolated function hasPinnedContent(string userEmail) returns boolean|error {
-    stream<ContentIdResponse, sql:Error?> resultStream = dbClient->query(getPinnedContentIdsQuery(userEmail));
+public isolated function hasPinnedContent(string userEmail, boolean isUser) returns boolean|error {
+    stream<ContentIdResponse, sql:Error?> resultStream = dbClient->query(getPinnedContentIdsQuery(userEmail, isUser));
 
     ContentIdResponse[] ids = check from ContentIdResponse id in resultStream
         select id;
@@ -1351,8 +1384,9 @@ public isolated function hasPinnedContent(string userEmail) returns boolean|erro
 #
 # + userEmail - User email 
 # + names - Names of trending contents
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Array of ContentResponse or error
-public isolated function getTrendingContents(string userEmail, string[] names)
+public isolated function getTrendingContents(string userEmail, string[] names, boolean isUser)
     returns types:ContentResponse[]|error {
 
     if names.length() == 0 {
@@ -1364,6 +1398,7 @@ public isolated function getTrendingContents(string userEmail, string[] names)
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TRENDING,
         trendingDescriptions: names,
         'limit: DEFAULT_TRENDING_CONTENTS_LIMIT,
@@ -1386,13 +1421,14 @@ public isolated function getTrendingContents(string userEmail, string[] names)
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Suggested contents or error
-public isolated function getSuggestionsFromPinnedContents(string userEmail, int 'limit, int 'offset)
+public isolated function getSuggestionsFromPinnedContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
     stream<ContentResponse, sql:Error?> resultStream = dbClient->query(
-        getSuggestedContentsQuery(userEmail, 'limit, 'offset));
+        getSuggestedContentsQuery(userEmail, 'limit, 'offset, isUser));
 
     check from ContentResponse {customContentTheme, tags, ...contentRest} in resultStream
         do {
@@ -1410,14 +1446,16 @@ public isolated function getSuggestionsFromPinnedContents(string userEmail, int 
 # + searchedKeywords - Keywords to search in description/note
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Contents or error
 public isolated function getContentsByTagsAndKeywords(string userEmail, string[] tags, string[] searchedKeywords,
-        int 'limit, int 'offset) returns types:ContentResponse[]|error {
+        int 'limit, int 'offset, boolean isUser) returns types:ContentResponse[]|error {
 
     types:ContentResponse[] contents = [];
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TAGS_AND_KEYWORDS,
         tags,
         keywords: searchedKeywords
@@ -1442,31 +1480,33 @@ public isolated function getContentsByTagsAndKeywords(string userEmail, string[]
 # + viewedContentNames - Names of contents recently viewed by the user
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Suggested contents or error
 public isolated function getSuggestionsFromRecentActivity(string userEmail, string[] searchedKeywords,
-        string[] viewedContentNames, int 'limit, int 'offset) returns types:ContentResponse[]|error {
+        string[] viewedContentNames, int 'limit, int 'offset, boolean isUser) returns types:ContentResponse[]|error {
 
     log:printDebug("Fetched analytics data", searchedKeywords = searchedKeywords,
             viewedContentNames = viewedContentNames);
 
     if searchedKeywords.length() == 0 && viewedContentNames.length() == 0 {
         log:printDebug("No recent activity from analytics");
-        return getSuggestionsFromPinnedContents(userEmail, 'limit, 'offset);
+        return getSuggestionsFromPinnedContents(userEmail, 'limit, 'offset, isUser);
     }
 
-    types:ContentResponse[] viewedBasedContents = check getViewedContents(userEmail, viewedContentNames);
+    types:ContentResponse[] viewedBasedContents = check getViewedContents(userEmail, viewedContentNames, isUser);
     string[] uniqueTags = extractUniqueTags(viewedBasedContents);
-    types:ContentResponse[] relatedContents = check getRelatedContents(userEmail, uniqueTags, searchedKeywords, 'limit);
+    types:ContentResponse[] relatedContents = check getRelatedContents(userEmail, uniqueTags, searchedKeywords, 'limit, isUser);
 
-    return mergeAndDeduplicateContents(viewedBasedContents, relatedContents, userEmail, 'limit);
+    return mergeAndDeduplicateContents(viewedBasedContents, relatedContents, userEmail, 'limit, isUser);
 }
 
 # Get contents based on viewed content names.
 #
 # + userEmail - User email
 # + viewedContentNames - Names of viewed contents
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Viewed based contents or error
-isolated function getViewedContents(string userEmail, string[] viewedContentNames)
+isolated function getViewedContents(string userEmail, string[] viewedContentNames, boolean isUser)
     returns types:ContentResponse[]|error {
 
     if viewedContentNames.length() == 0 {
@@ -1478,6 +1518,7 @@ isolated function getViewedContents(string userEmail, string[] viewedContentName
 
     ContentFilter filter = {
         userEmail,
+        isUser,
         mode: TRENDING,
         trendingDescriptions: viewedContentNames
     };
@@ -1498,10 +1539,11 @@ isolated function getViewedContents(string userEmail, string[] viewedContentName
 #
 # + lookbackDays - Number of past days to look at
 # + candidatesCount - Maximum number of content names to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Content names, most viewed first, or error
-public isolated function getTrendingContentNames(int lookbackDays, int candidatesCount) returns string[]|error {
+public isolated function getTrendingContentNames(int lookbackDays, int candidatesCount, boolean isUser) returns string[]|error {
     stream<ViewedContentName, sql:Error?> resultStream =
-        dbClient->query(getTrendingContentNamesQuery(lookbackDays, candidatesCount));
+        dbClient->query(getTrendingContentNamesQuery(lookbackDays, candidatesCount, isUser));
 
     return from ViewedContentName row in resultStream
         select row.description;
@@ -1512,12 +1554,13 @@ public isolated function getTrendingContentNames(int lookbackDays, int candidate
 # + userEmail - User email
 # + lookbackDays - Number of past days to look at
 # + rowLimit - Maximum number of different searches and contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Recent activity rows, newest first, or error
-public isolated function getRecentActivity(string userEmail, int lookbackDays, int rowLimit)
+public isolated function getRecentActivity(string userEmail, int lookbackDays, int rowLimit, boolean isUser)
     returns RecentActivityRow[]|error {
 
     stream<RecentActivityRow, sql:Error?> resultStream =
-        dbClient->query(getRecentActivityQuery(userEmail.trim().toLowerAscii(), lookbackDays, rowLimit));
+        dbClient->query(getRecentActivityQuery(userEmail.trim().toLowerAscii(), lookbackDays, rowLimit, isUser));
 
     return from RecentActivityRow row in resultStream
         select row;
@@ -1527,28 +1570,30 @@ public isolated function getRecentActivity(string userEmail, int lookbackDays, i
 #
 # + userEmail - User email
 # + 'limit - Maximum number of contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Recently viewed contents or error
-public isolated function getRecentlyViewedContents(string userEmail, int 'limit)
+public isolated function getRecentlyViewedContents(string userEmail, int 'limit, boolean isUser)
     returns types:ContentResponse[]|error {
 
     stream<ViewedContentId, sql:Error?> idStream =
-        dbClient->query(getRecentVerifiedViewIdsQuery(userEmail.trim().toLowerAscii(), 'limit));
+        dbClient->query(getRecentVerifiedViewIdsQuery(userEmail.trim().toLowerAscii(), 'limit, isUser));
     int[] ids = check from ViewedContentId row in idStream
         select row.contentId;
     if ids.length() == 0 {
         return [];
     }
 
-    return contentsInOrder(userEmail, ids);
+    return contentsInOrder(userEmail, ids, isUser);
 }
 
 # Load the given contents with their likes and comments, in the order of the given ids. Ids with no visible content are skipped.
 #
 # + userEmail - User email, for the user's own likes
 # + ids - Content ids, in the order wanted
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - The contents in that order, or error
-isolated function contentsInOrder(string userEmail, int[] ids) returns types:ContentResponse[]|error {
-    ContentFilter filter = {userEmail, mode: CONTENT_IDS, contentIds: ids, 'limit: ids.length(), 'offset: 0};
+isolated function contentsInOrder(string userEmail, int[] ids, boolean isUser) returns types:ContentResponse[]|error {
+    ContentFilter filter = {userEmail, isUser, mode: CONTENT_IDS, contentIds: ids, 'limit: ids.length(), 'offset: 0};
     map<types:ContentResponse> byId = {};
     stream<ContentResponse, sql:Error?> resultStream = dbClient->query(searchContentsQuery(filter));
     check from ContentResponse {customContentTheme, tags, ...rest} in resultStream
@@ -1573,17 +1618,18 @@ isolated function contentsInOrder(string userEmail, int[] ids) returns types:Con
 # + userEmail - User email, for the user's own likes
 # + 'limit - Maximum number of contents to return
 # + 'offset - Number of contents to skip
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - The must-read contents or error
-public isolated function getMustReadContents(string userEmail, int 'limit, int 'offset)
+public isolated function getMustReadContents(string userEmail, int 'limit, int 'offset, boolean isUser)
     returns types:ContentResponse[]|error {
 
-    stream<ViewedContentId, sql:Error?> idStream = dbClient->query(getMustReadIdsQuery('limit, 'offset));
+    stream<ViewedContentId, sql:Error?> idStream = dbClient->query(getMustReadIdsQuery('limit, 'offset, isUser));
     int[] ids = check from ViewedContentId row in idStream
         select row.contentId;
     if ids.length() == 0 {
         return [];
     }
-    return contentsInOrder(userEmail, ids);
+    return contentsInOrder(userEmail, ids, isUser);
 }
 
 # Mark a content as a must-read, or take it off.
@@ -1683,7 +1729,8 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
     string? materialTitle = row.materialTitle;
     string? materialLink = row.materialLink;
     if contentId is int && materialTitle is string && materialLink is string {
-        card.material = {contentId, title: materialTitle, link: materialLink, 'type: row.materialType ?: ""};
+        card.material = {contentId, title: materialTitle, link: materialLink, 'type: row.materialType ?: "",
+            available: row.materialAvailable == 1};
     }
     return card;
 }
@@ -1692,23 +1739,57 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
 #
 # + layout - The layout to publish
 # + publishedBy - Email of the admin publishing it
-# + return - Error or nil
-public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy) returns error? {
+# + basedOn - When the layout the admin started from was published, or "none" if there was none
+# + return - Error or nil; StaleHomeLayoutError when someone else published after that
+public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy, string basedOn)
+        returns error? {
     transaction {
-        _ = check dbClient->execute(`DELETE FROM home_page_section`);
-        _ = check dbClient->execute(`DELETE FROM home_page_quick_link`);
-        _ = check dbClient->execute(`DELETE FROM home_page_card`);
-        foreach int i in 0 ..< layout.sections.length() {
-            _ = check dbClient->execute(insertHomeSectionQuery(i, layout.sections[i]));
+        // The page tree is locked first, like a page delete or move does, so a page cannot be deleted between the check of the pages
+        // below and the save: its Home links would otherwise be put back after the delete had removed them.
+        error? refusal = lockRouteTree();
+        if refusal is () {
+            string|error current = dbClient->queryRow(getHomeLayoutPublishedAtForUpdateQuery());
+            if current is error && current !is sql:NoRowsError {
+                refusal = current;
+            } else if (current is string ? current : "none") != basedOn {
+                refusal = error StaleHomeLayoutError("Someone else published a newer Home layout.");
+            }
         }
-        foreach int i in 0 ..< layout.quick.extra.length() {
-            _ = check dbClient->execute(insertHomeQuickLinkQuery(i, layout.quick.extra[i]));
+        if refusal is () {
+            string[] pagePaths = [...layout.quick.extra];
+            foreach types:HomeLayoutCard card in layout.today {
+                string? cardPath = card.pagePath;
+                if cardPath is string {
+                    pagePaths.push(cardPath);
+                }
+            }
+            foreach string pagePath in pagePaths {
+                int matches = check dbClient->queryRow(liveRoutePathQuery(pagePath));
+                if matches == 0 {
+                    refusal = error MissingHomePageError("A quick link or card opens a page that doesn't exist any more.");
+                    break;
+                }
+            }
         }
-        foreach int i in 0 ..< layout.today.length() {
-            _ = check dbClient->execute(insertHomeCardQuery(i, layout.today[i]));
+        if refusal is () {
+            _ = check dbClient->execute(`DELETE FROM home_page_section`);
+            _ = check dbClient->execute(`DELETE FROM home_page_quick_link`);
+            _ = check dbClient->execute(`DELETE FROM home_page_card`);
+            foreach int i in 0 ..< layout.sections.length() {
+                _ = check dbClient->execute(insertHomeSectionQuery(i, layout.sections[i]));
+            }
+            foreach int i in 0 ..< layout.quick.extra.length() {
+                _ = check dbClient->execute(insertHomeQuickLinkQuery(i, layout.quick.extra[i]));
+            }
+            foreach int i in 0 ..< layout.today.length() {
+                _ = check dbClient->execute(insertHomeCardQuery(i, layout.today[i]));
+            }
+            _ = check dbClient->execute(saveHomeLayoutInfoQuery(publishedBy));
+            check commit;
+        } else {
+            rollback;
+            return refusal;
         }
-        _ = check dbClient->execute(saveHomeLayoutInfoQuery(publishedBy));
-        check commit;
     }
 }
 
@@ -2025,4 +2106,19 @@ public isolated function getQuizStatusByAnswerId(int answerId) returns QuizStatu
     int quizId = quizIdRow.quizId;
     Quiz quiz = check dbClient->queryRow(getQuizByIdQuery(quizId));
     return quiz.status;
+}
+
+# List the Home quick links and cards that go when a page, section or content is deleted.
+#
+# + routeId - A page, with its child pages and their contents
+# + sectionId - A section and its contents
+# + contentId - A content
+# + return - One line for each, or error
+public isolated function getHomeUsage(int? routeId, int? sectionId, int? contentId) returns string[]|error {
+    sql:ParameterizedQuery query = routeId is int ? getHomeUsageForRouteQuery(routeId)
+        : sectionId is int ? getHomeUsageForSectionQuery(sectionId)
+        : getHomeUsageForContentQuery(contentId ?: 0);
+    stream<HomeUsageRow, sql:Error?> rows = dbClient->query(query);
+    return from HomeUsageRow row in rows
+        select row.label;
 }

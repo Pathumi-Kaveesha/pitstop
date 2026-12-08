@@ -616,6 +616,15 @@ public type HomeCardRow record {|
     # Its type when chosen
     @sql:Column {name: "material_type"}
     string? materialType;
+    # Whether the content is published (not hidden)
+    @sql:Column {name: "material_available"}
+    int? materialAvailable;
+|};
+
+# One line naming a Home quick link or card.
+public type HomeUsageRow record {|
+    # What it is and what it is called
+    string label;
 |};
 
 # The id of a content a user viewed.
@@ -730,6 +739,8 @@ public type ContentFilter record {|
     string[] trendingDescriptions = [];
     # Content ids to return, for the CONTENT_IDS mode
     int[] contentIds = [];
+    # Whether the requester is not an admin; admins also see content on hidden pages
+    boolean isUser;
     # Pagination limit
     int 'limit = 10;
     # Pagination offset
@@ -1248,3 +1259,9 @@ public type InvalidRouteParentError distinct error;
 
 # A page whose address another live page already has.
 public type DuplicateRouteError distinct error;
+
+# A Home layout publish based on a layout that someone else has since replaced.
+public type StaleHomeLayoutError distinct error;
+
+# A quick link or card of a Home layout opens a page that does not exist any more.
+public type MissingHomePageError distinct error;

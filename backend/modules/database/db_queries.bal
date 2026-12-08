@@ -411,6 +411,7 @@ isolated function getTopContentQuery(types:AnalyticsFilter filter) returns sql:P
     `;
 
     query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
+    query = sql:queryConcat(query, buildNonAdminPredicate());
     query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
     query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
@@ -621,6 +622,7 @@ isolated function getRegionalTimeSpentQuery(types:AnalyticsFilter filter) return
     `;
 
     query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
+    query = sql:queryConcat(query, buildNonAdminPredicate());
     query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
     query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
@@ -742,6 +744,7 @@ isolated function getPeakActivityTimesQuery(types:AnalyticsFilter filter) return
     `;
 
     query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
+    query = sql:queryConcat(query, buildNonAdminPredicate());
     query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
     query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
@@ -793,6 +796,7 @@ isolated function getActivityHeatmapQuery(types:AnalyticsFilter filter) returns 
     `;
 
     query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
+    query = sql:queryConcat(query, buildNonAdminPredicate());
     query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
     query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
@@ -841,6 +845,7 @@ isolated function getTopSearchesQuery(types:AnalyticsFilter filter) returns sql:
     `;
 
     query = sql:queryConcat(query, buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset));
+    query = sql:queryConcat(query, buildNonAdminPredicate());
     query = sql:queryConcat(query, buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     query = sql:queryConcat(query, buildUserEmailPredicate(filter.userEmail));
     query = sql:queryConcat(query, buildPageRoutePredicate(filter.pageRoute));
@@ -855,7 +860,7 @@ isolated function getTopSearchesQuery(types:AnalyticsFilter filter) returns sql:
 isolated function getAnalyticsTotalsQuery(types:AnalyticsFilter filter) returns sql:ParameterizedQuery {
     int tzOffset = getValidatedTzOffset(filter.timezoneOffsetMinutes);
 
-    sql:ParameterizedQuery datePred = buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset);
+    sql:ParameterizedQuery datePred = sql:queryConcat(buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset), buildNonAdminPredicate());
     sql:ParameterizedQuery regionPred = sql:queryConcat(buildRegionPredicate(filter.region), buildTeamPredicate(filter.team));
     sql:ParameterizedQuery emailPred = buildUserEmailPredicate(filter.userEmail);
     sql:ParameterizedQuery routePred = buildPageRoutePredicate(filter.pageRoute);
@@ -986,8 +991,8 @@ isolated function getAnalyticsTotalsQuery(types:AnalyticsFilter filter) returns 
 isolated function getDailyTrendsQuery(types:AnalyticsFilter filter) returns sql:ParameterizedQuery {
     int tzOffset = getValidatedTzOffset(filter.timezoneOffsetMinutes);
 
-    sql:ParameterizedQuery datePredicate = buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset);
-    sql:ParameterizedQuery timeLookbackPredicate = buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset, 1);
+    sql:ParameterizedQuery datePredicate = sql:queryConcat(buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset), buildNonAdminPredicate());
+    sql:ParameterizedQuery timeLookbackPredicate = sql:queryConcat(buildDateRangePredicates(filter.startDate, filter.endDate, tzOffset, 1), buildNonAdminPredicate());
     string effectiveStartDate = getEffectiveStartDate(filter.startDate);
 
     sql:ParameterizedQuery query = `
@@ -1581,6 +1586,41 @@ isolated function clearSmartSearchIndexedAtQuery(int contentId) returns sql:Para
     UPDATE content SET smart_search_indexed_at = NULL WHERE content_id = ${contentId}
 `;
 
+# Condition that is true when the given page is hidden, or any page above it is, at any depth.
+# A hidden page hides everything under it, but only the page and its direct children carry the flag, and a page added later under a
+# hidden page carries none: so every page under a hidden one is found by walking down from the hidden pages. The walk does not use
+# the outer row, so the database works it out once per query, not once per content.
+#
+# + routeExpr - SQL expression for the page's route id
+# + return - SQL condition
+isolated function pageOrAncestorHidden(sql:ParameterizedQuery routeExpr) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`(`, routeExpr, ` IS NOT NULL AND `, routeExpr, ` IN (
+            WITH RECURSIVE hidden_route AS (
+                SELECT hr0.route_id FROM route hr0 WHERE COALESCE(hr0.isRouteVisible, 1) = 0
+                UNION ALL
+                SELECT hr1.route_id FROM route hr1 JOIN hidden_route hp ON hr1.parent_id = hp.route_id
+            )
+            SELECT route_id FROM hidden_route
+        ))`);
+}
+
+# Condition that is true when the content `c` is not on a hidden page (a page with no hidden page above it).
+# A content with no page stays visible.
+#
+# + return - SQL condition
+isolated function contentOnVisiblePage() returns sql:ParameterizedQuery {
+    return sql:queryConcat(`NOT `, pageOrAncestorHidden(
+        `COALESCE(c.route_id, (SELECT hs.route_id FROM section hs WHERE hs.section_id = c.section_id))`));
+}
+
+# Same as contentOnVisiblePage, but only for ordinary users; admins see everything.
+#
+# + isUser - Whether the requester is not an admin
+# + return - SQL condition
+isolated function contentOnVisiblePageForUser(boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`(NOT ${isUser} OR `, contentOnVisiblePage(), `)`);
+}
+
 # Query to get contents by section ID or route ID using a unified query.
 #
 # + isUser - Boolean indicating if the requester is a user or admin
@@ -1591,7 +1631,9 @@ isolated function clearSmartSearchIndexedAtQuery(int contentId) returns sql:Para
 # + 'offset - Number of records to offset
 # + return - SQL parameterized query
 isolated function getContentsQuery(boolean isUser, int? sectionId, int? routeId, string? userEmail,
-        int 'limit, int 'offset) returns sql:ParameterizedQuery => `
+        int 'limit, int 'offset) returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         c.content_id,
         c.section_id,
@@ -1642,7 +1684,8 @@ isolated function getContentsQuery(boolean isUser, int? sectionId, int? routeId,
         (${sectionId} IS NULL OR section_id = ${sectionId}) AND
         (${routeId} IS NULL OR route_id = ${routeId}) AND
         c.is_deleted = false AND
-        (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
+        (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END) AND
+        `, contentOnVisiblePageForUser(isUser), `
     GROUP BY 
         c.content_id,
         c.section_id,
@@ -1663,7 +1706,8 @@ isolated function getContentsQuery(boolean isUser, int? sectionId, int? routeId,
     ORDER BY c.content_order DESC      
     LIMIT ${'limit} 
     OFFSET ${'offset} 
-`;
+`);
+}
 
 # Query to add like to a content.
 #
@@ -1708,8 +1752,10 @@ isolated function getLikesQuery(int contentId) returns sql:ParameterizedQuery =>
 # Query to get basic information of a page.
 #
 # + routePath - Route path to find route details
+# + isUser - Whether the requester is not an admin (a hidden page is then not found)
 # + return - SQL parameterized query
-isolated function getPageDataQuery(string routePath) returns sql:ParameterizedQuery => `
+isolated function getPageDataQuery(string routePath, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
     SELECT 
         route_id,
         title,
@@ -1721,8 +1767,10 @@ isolated function getPageDataQuery(string routePath) returns sql:ParameterizedQu
         route
     WHERE 
         route_path = ${routePath} AND
-        is_deleted = false;
-`;
+        is_deleted = false AND
+        (NOT ${isUser} OR NOT `, pageOrAncestorHidden(`route.route_id`), `);
+`);
+}
 
 # Query to delete route by ID and their child routes.
 #
@@ -1999,9 +2047,12 @@ isolated function updateSectionQuery(int sectionId, types:UpdateSectionPayload p
 # + routePath - Route path
 # + limit - Number of records to retrieve
 # + offset - Number of records to offset
+# + isUser - Whether the requester is not an admin (a hidden page then has no sections)
 # + return - SQL parameterized query
-isolated function getSectionByRoutePathQuery(int 'limit, int 'offset, string? routePath)
-    returns sql:ParameterizedQuery => `
+isolated function getSectionByRoutePathQuery(int 'limit, int 'offset, string? routePath, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT 
         section_id,
         title,
@@ -2022,9 +2073,11 @@ isolated function getSectionByRoutePathQuery(int 'limit, int 'offset, string? ro
         )
         AND is_deleted = false
         AND section_type IN ('image', 'section')
+        AND (NOT ${isUser} OR NOT `, pageOrAncestorHidden(`section.route_id`), `)
     ORDER BY section_order DESC
     LIMIT ${'limit} OFFSET ${'offset}   
-`;
+`);
+}
 
 # Query to delete section by ID.
 #
@@ -2132,7 +2185,8 @@ isolated function getContentsByIdsQuery(int[] contentIds, boolean isUser, string
 
     return sql:queryConcat(query, idList, `) AND
         c.is_deleted = false AND
-        (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
+        (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END) AND
+        `, contentOnVisiblePageForUser(isUser), `
     GROUP BY 
         c.content_id,
         c.section_id,
@@ -2314,6 +2368,14 @@ isolated function liveContentQuery(int contentId) returns sql:ParameterizedQuery
 # + return - SQL parameterized query
 isolated function liveRouteQuery(int routeId) returns sql:ParameterizedQuery => `
     SELECT COUNT(*) FROM route WHERE route_id = ${routeId} AND is_deleted = false
+`;
+
+# Query to count the pages that are not deleted and have the given address, found the same way as a saved quick link or card finds its page.
+#
+# + routePath - The address of the page
+# + return - SQL parameterized query
+isolated function liveRoutePathQuery(string routePath) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM route WHERE route_path = ${routePath} AND is_deleted = false
 `;
 
 # Query to count the given route when it has a path.
@@ -2598,9 +2660,12 @@ isolated function getCustomButtonByIdQuery(int buttonId) returns sql:Parameteriz
 # + userEmail - User email for like status
 # + limit - Number of contents to retrieve
 # + offset - Number of contents to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offset)
-    returns sql:ParameterizedQuery => `
+isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offset, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         c.content_id,
         c.section_id,
@@ -2651,6 +2716,7 @@ isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offs
         AND c.is_visible = 1
         AND c.is_reused = 0
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
+        AND `, contentOnVisiblePageForUser(isUser), `
     GROUP BY 
         c.content_id,
         c.section_id,
@@ -2671,7 +2737,8 @@ isolated function getRecentContentsQuery(string userEmail, int 'limit, int 'offs
     ORDER BY c.created_on DESC      
     LIMIT ${'limit} 
     OFFSET ${'offset} 
-`;
+`);
+}
 
 # Query to add/remove pin to/from a content.
 #
@@ -2704,8 +2771,12 @@ isolated function unpinContentsQuery(types:PinContents pinContents) returns sql:
 # + userEmail - User email
 # + limit - Number of records to retrieve
 # + offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offset) returns sql:ParameterizedQuery => `
+isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offset, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         c.content_id,
         c.section_id,
@@ -2759,6 +2830,7 @@ isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offs
         pc.user_email = ${userEmail}
         AND c.is_deleted = false
         AND c.is_visible = 1
+        AND `, contentOnVisiblePageForUser(isUser), `
     GROUP BY 
         c.content_id,
         c.section_id,
@@ -2779,13 +2851,16 @@ isolated function getPinnedContentsQuery(string userEmail, int 'limit, int 'offs
     ORDER BY pc.pinned_at DESC      
     LIMIT ${'limit} 
     OFFSET ${'offset} 
-`;
+`);
+}
 
 # Query to check if user has any pinned content.
 #
 # + userEmail - User email
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getPinnedContentIdsQuery(string userEmail) returns sql:ParameterizedQuery => `
+isolated function getPinnedContentIdsQuery(string userEmail, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
     SELECT 
         pc.content_id
     FROM 
@@ -2796,14 +2871,16 @@ isolated function getPinnedContentIdsQuery(string userEmail) returns sql:Paramet
         pc.user_email = ${userEmail}
         AND c.is_deleted = false
         AND c.is_visible = 1
-`;
+        AND `, contentOnVisiblePageForUser(isUser), `
+`);
+}
 
 # Unified search function for all content queries.
 #
 # + filter - Content query filtersx
 # + return - Parameterized query ready to execute
 isolated function searchContentsQuery(ContentFilter filter) returns sql:ParameterizedQuery {
-    sql:ParameterizedQuery query = `
+    sql:ParameterizedQuery query = sql:queryConcat(`
         SELECT
             c.content_id,
             c.section_id,
@@ -2841,7 +2918,8 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
           AND c.is_visible = 1
           AND c.is_reused = 0
           AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
-    `;
+          AND `, contentOnVisiblePageForUser(filter.isUser), `
+    `);
 
     if filter.mode == TEXT && filter.text is string {
         query = sql:queryConcat(query, `
@@ -2909,11 +2987,12 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
 
             // Subquery to get the latest content by description
             sql:ParameterizedQuery latestSub = sql:queryConcat(`
-                SELECT description, MAX(created_on) AS max_created
-                FROM content
-                WHERE description IN (`, sql:arrayFlattenQuery(values), `)
-                  AND is_deleted = false AND is_visible = 1 AND is_reused = 0
-                GROUP BY description
+                SELECT c.description, MAX(c.created_on) AS max_created
+                FROM content c
+                WHERE c.description IN (`, sql:arrayFlattenQuery(values), `)
+                  AND c.is_deleted = false AND c.is_visible = 1 AND c.is_reused = 0
+                  AND `, contentOnVisiblePageForUser(filter.isUser), `
+                GROUP BY c.description
             `);
 
             // Only return content items matching the latest-created version
@@ -2973,9 +3052,12 @@ isolated function searchContentsQuery(ContentFilter filter) returns sql:Paramete
 # + userEmail - User email
 # + 'limit - Number of records to retrieve
 # + 'offset - Number of records to offset
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'offset)
-    returns sql:ParameterizedQuery => `
+isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'offset, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         c.content_id,
         c.section_id,
@@ -3015,6 +3097,7 @@ isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'o
     WHERE
         c.is_deleted = false
         AND c.is_visible = 1
+        AND `, contentOnVisiblePageForUser(isUser), `
         AND c.tags IS NOT NULL
         AND c.tags <> ''
         AND EXISTS (
@@ -3078,15 +3161,19 @@ isolated function getSuggestedContentsQuery(string userEmail, int 'limit, int 'o
     ORDER BY c.created_on DESC
     LIMIT ${'limit}
     OFFSET ${'offset}
-`;
+`);
+}
 
 # Query to get the names of the most viewed contents, ordered by the number of different users who viewed them.
 #
 # + lookbackDays - Number of past days to look at
 # + candidatesCount - Maximum number of content names to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesCount)
-    returns sql:ParameterizedQuery => `
+isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesCount, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         c.description
     FROM
@@ -3103,6 +3190,7 @@ isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesC
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
         AND c.description IS NOT NULL
         AND c.description != ''
+        AND `, contentOnVisiblePageForUser(isUser), `
     GROUP BY
         c.description
     ORDER BY
@@ -3110,7 +3198,8 @@ isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesC
         COUNT(*) DESC,
         c.description ASC
     LIMIT ${candidatesCount}
-`;
+`);
+}
 
 # Query to get what a user searched for and viewed recently, newest first. Each different search and each
 # different content is returned once, at the time it happened last.
@@ -3118,9 +3207,12 @@ isolated function getTrendingContentNamesQuery(int lookbackDays, int candidatesC
 # + userEmail - User email
 # + lookbackDays - Number of past days to look at
 # + rowLimit - Maximum number of different searches and contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int rowLimit)
-    returns sql:ParameterizedQuery => `
+isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int rowLimit, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         a.kind AS event_type,
         LOWER(TRIM(a.search_text)) AS search_text,
@@ -3146,6 +3238,7 @@ isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int
             AND c.is_visible = 1
             AND c.is_reused = 0
             AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
+            AND `, contentOnVisiblePageForUser(isUser), `
         WHERE
             l.user_email = ${userEmail}
             AND l.event_timestamp >= DATE_SUB(NOW(), INTERVAL ${lookbackDays} DAY)
@@ -3165,15 +3258,19 @@ isolated function getRecentActivityQuery(string userEmail, int lookbackDays, int
         MAX(a.happened_at) DESC,
         MAX(a.log_id) DESC
     LIMIT ${rowLimit}
-`;
+`);
+}
 
 # Query to get the contents a user last viewed, newest first, each once.
 #
 # + userEmail - User email, lower case as it is stored in the activity log
 # + 'limit - Maximum number of contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit)
-    returns sql:ParameterizedQuery => `
+isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit, boolean isUser)
+    returns sql:ParameterizedQuery {
+
+    return sql:queryConcat(`
     SELECT
         l.content_id
     FROM
@@ -3184,6 +3281,7 @@ isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit)
         AND c.is_visible = 1
         AND c.is_reused = 0
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
+        AND `, contentOnVisiblePageForUser(isUser), `
     WHERE
         l.user_email = ${userEmail}
         AND l.event_type = 'VIEW'
@@ -3194,7 +3292,8 @@ isolated function getRecentVerifiedViewIdsQuery(string userEmail, int 'limit)
         MAX(l.event_timestamp) DESC,
         MAX(l.id) DESC
     LIMIT ${'limit}
-`;
+`);
+}
 
 # What the admin list searches and filters by, as the rest of a WHERE clause (after "c.is_deleted = false AND c.is_reused = 0").
 #
@@ -3324,6 +3423,21 @@ isolated function getHomeLayoutInfoQuery() returns sql:ParameterizedQuery => `
         id = 1
 `;
 
+# Query to read when the Home layout was published, and hold the row until the transaction ends. No row means nothing
+# was published. It must give the time written exactly as getHomeLayoutInfoQuery does (whole seconds, '%Y-%m-%d %H:%i:%s'): the
+# editor sends back what that query gave, and the two are compared as text.
+#
+# + return - SQL parameterized query
+isolated function getHomeLayoutPublishedAtForUpdateQuery() returns sql:ParameterizedQuery => `
+    SELECT
+        DATE_FORMAT(published_at, '%Y-%m-%d %H:%i:%s') AS published_at
+    FROM
+        home_page_layout
+    WHERE
+        id = 1
+    FOR UPDATE
+`;
+
 # Query to read the Home sections, top to bottom.
 #
 # + return - SQL parameterized query
@@ -3344,10 +3458,12 @@ isolated function getHomeQuickLinksQuery() returns sql:ParameterizedQuery => `
     ORDER BY q.sort_order
 `;
 
-# Query to read the cards of Today's briefing, in order.
+# Query to read the cards of Today's briefing, in order. A material card shows its content's current title, link and
+# type; the copy saved when it was chosen is used only when the content can no longer be found.
 #
 # + return - SQL parameterized query
-isolated function getHomeCardsQuery() returns sql:ParameterizedQuery => `
+isolated function getHomeCardsQuery() returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
     SELECT
         card_id,
         card_type,
@@ -3365,14 +3481,28 @@ isolated function getHomeCardsQuery() returns sql:ParameterizedQuery => `
         DATE_FORMAT(show_from, '%Y-%m-%d') AS show_from,
         DATE_FORMAT(show_until, '%Y-%m-%d') AS show_until,
         material_content_id,
-        material_title,
-        material_link,
-        material_type
+        COALESCE(
+            NULLIF((SELECT ct.description FROM content ct WHERE ct.content_id = c.material_content_id AND COALESCE(ct.is_deleted, 0) = 0), ''),
+            c.material_title
+        ) AS material_title,
+        COALESCE(
+            (SELECT ct.content_link FROM content ct WHERE ct.content_id = c.material_content_id AND COALESCE(ct.is_deleted, 0) = 0
+                AND BINARY LEFT(ct.content_link, 8) = 'https://'),
+            c.material_link
+        ) AS material_link,
+        COALESCE(
+            (SELECT ct.content_type FROM content ct WHERE ct.content_id = c.material_content_id AND COALESCE(ct.is_deleted, 0) = 0),
+            c.material_type
+        ) AS material_type,
+        (SELECT CAST(CASE WHEN `, pageOrAncestorHidden(
+            `COALESCE(ct.route_id, (SELECT hs.route_id FROM section hs WHERE hs.section_id = ct.section_id))`), ` THEN 0 ELSE ct.is_visible END AS SIGNED)
+            FROM content ct WHERE ct.content_id = c.material_content_id AND COALESCE(ct.is_deleted, 0) = 0) AS material_available
     FROM
         home_page_card c
     ORDER BY
         c.sort_order
-`;
+`);
+}
 
 # Query to insert one Home section.
 #
@@ -3419,6 +3549,8 @@ isolated function insertHomeCardQuery(int sortOrder, types:HomeLayoutCard card) 
 }
 
 # Query to record who published the Home layout and when, replacing the record before it.
+# The time always moves on by at least a second from the one before, so two publishes in the same second still have different times:
+# the time is what an editor sends back to say which layout it started from.
 #
 # + publishedBy - Email of the admin publishing it
 # + return - SQL parameterized query
@@ -3427,7 +3559,7 @@ isolated function saveHomeLayoutInfoQuery(string publishedBy) returns sql:Parame
     VALUES (1, ${publishedBy})
     ON DUPLICATE KEY UPDATE
         published_by = VALUES(published_by),
-        published_at = CURRENT_TIMESTAMP
+        published_at = GREATEST(CURRENT_TIMESTAMP, DATE_ADD(published_at, INTERVAL 1 SECOND))
 `;
 
 # Query to get all customer testimonials (admin view).
@@ -4395,8 +4527,10 @@ isolated function getAnswersByQuizIdQuery(int quizId) returns sql:ParameterizedQ
 #
 # + 'limit - Maximum number of contents to return
 # + 'offset - Number of contents to skip
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - SQL parameterized query
-isolated function getMustReadIdsQuery(int 'limit, int 'offset) returns sql:ParameterizedQuery => `
+isolated function getMustReadIdsQuery(int 'limit, int 'offset, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
     SELECT
         m.content_id
     FROM
@@ -4407,11 +4541,13 @@ isolated function getMustReadIdsQuery(int 'limit, int 'offset) returns sql:Param
         AND c.is_visible = 1
         AND c.is_reused = 0
         AND (c.content_type IS NULL OR c.content_type != ${ROUTE_CONTENT_TYPE})
+        AND `, contentOnVisiblePageForUser(isUser), `
     ORDER BY
         m.marked_at DESC,
         m.content_id DESC
     LIMIT ${'limit} OFFSET ${'offset}
-`;
+`);
+}
 
 # Query to mark a content as a must-read. Marking one that already is changes nothing.
 #
@@ -4467,4 +4603,100 @@ isolated function movePathTakenQuery(int newParentId, int routeId) returns sql:P
         AND other.route_id <> moving.route_id
         AND other.is_deleted = false
     WHERE parent.route_id = ${newParentId}
+`;
+
+# Query to take the Home cards that open a content off Home.
+#
+# + contentId - Content ID
+# + return - SQL parameterized query
+isolated function removeHomeCardsForContentQuery(int contentId) returns sql:ParameterizedQuery => `
+    DELETE FROM home_page_card WHERE material_content_id = ${contentId}
+`;
+
+# Query to take the Home cards that open a content of a section off Home.
+#
+# + sectionId - Section ID
+# + return - SQL parameterized query
+isolated function removeHomeCardsForSectionQuery(int sectionId) returns sql:ParameterizedQuery => `
+    DELETE FROM home_page_card
+    WHERE material_content_id IN (SELECT content_id FROM content WHERE section_id = ${sectionId})
+`;
+
+# Query to take the Home quick links to a page and its child pages off Home.
+#
+# + routeId - Route ID
+# + return - SQL parameterized query
+isolated function removeHomeQuickLinksForRouteQuery(int routeId) returns sql:ParameterizedQuery => `
+    WITH RECURSIVE RecursiveRouteIds AS (
+        SELECT route_id FROM route WHERE route_id = ${routeId}
+        UNION
+        SELECT r.route_id FROM route r JOIN RecursiveRouteIds rec ON r.parent_id = rec.route_id
+    )
+    DELETE FROM home_page_quick_link WHERE route_id IN (SELECT route_id FROM RecursiveRouteIds)
+`;
+
+# Query to take the Home cards for a page, its child pages and their contents off Home.
+#
+# + routeId - Route ID
+# + return - SQL parameterized query
+isolated function removeHomeCardsForRouteQuery(int routeId) returns sql:ParameterizedQuery => `
+    WITH RECURSIVE RecursiveRouteIds AS (
+        SELECT route_id FROM route WHERE route_id = ${routeId}
+        UNION
+        SELECT r.route_id FROM route r JOIN RecursiveRouteIds rec ON r.parent_id = rec.route_id
+    )
+    DELETE FROM home_page_card
+    WHERE route_id IN (SELECT route_id FROM RecursiveRouteIds)
+        OR material_content_id IN (
+            SELECT content_id FROM content
+            WHERE route_id IN (SELECT route_id FROM RecursiveRouteIds)
+                OR section_id IN (SELECT section_id FROM section WHERE route_id IN (SELECT route_id FROM RecursiveRouteIds))
+        )
+`;
+
+# Query to list what Home shows for a page, its child pages and their contents.
+#
+# + routeId - Route ID
+# + return - SQL parameterized query
+isolated function getHomeUsageForRouteQuery(int routeId) returns sql:ParameterizedQuery => `
+    WITH RECURSIVE RecursiveRouteIds AS (
+        SELECT route_id FROM route WHERE route_id = ${routeId}
+        UNION
+        SELECT r.route_id FROM route r JOIN RecursiveRouteIds rec ON r.parent_id = rec.route_id
+    )
+    SELECT CONCAT('Quick link: ', r.label) AS label
+    FROM home_page_quick_link q JOIN route r ON r.route_id = q.route_id
+    WHERE q.route_id IN (SELECT route_id FROM RecursiveRouteIds)
+    UNION ALL
+    SELECT CONCAT('Card: ', COALESCE(NULLIF(c.title, ''), r.label)) AS label
+    FROM home_page_card c JOIN route r ON r.route_id = c.route_id
+    WHERE c.route_id IN (SELECT route_id FROM RecursiveRouteIds)
+    UNION ALL
+    SELECT CONCAT('Card: ', COALESCE(NULLIF(c.title, ''), c.material_title, 'Material')) AS label
+    FROM home_page_card c
+    WHERE c.material_content_id IN (
+        SELECT content_id FROM content
+        WHERE route_id IN (SELECT route_id FROM RecursiveRouteIds)
+            OR section_id IN (SELECT section_id FROM section WHERE route_id IN (SELECT route_id FROM RecursiveRouteIds))
+    )
+`;
+
+# Query to list the Home cards that open a content.
+#
+# + contentId - Content ID
+# + return - SQL parameterized query
+isolated function getHomeUsageForContentQuery(int contentId) returns sql:ParameterizedQuery => `
+    SELECT CONCAT('Card: ', COALESCE(NULLIF(c.title, ''), c.material_title, 'Material')) AS label
+    FROM home_page_card c
+    WHERE c.material_content_id = ${contentId}
+`;
+
+# Query to list the Home cards that open a content of a section.
+#
+# + sectionId - Section ID
+# + return - SQL parameterized query
+isolated function getHomeUsageForSectionQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT CONCAT('Card: ', COALESCE(NULLIF(c.title, ''), c.material_title, 'Material')) AS label
+    FROM home_page_card c
+    WHERE c.material_content_id IN (SELECT content_id FROM content WHERE section_id = ${sectionId})
 `;

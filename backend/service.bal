@@ -211,12 +211,22 @@ service http:InterceptableService / on new http:Listener(9090) {
     # Get all routePaths from database.
     #
     # + routePath - Route path
+    # + ctx - Request context
     # + return - Route path list or http status code
-    resource function get routes(string? routePath)
+    resource function get routes(http:RequestContext ctx, string? routePath)
         returns types:RouteResponse[]|types:PageResponse|http:NotFound|http:InternalServerError {
 
         if routePath is string {
-            types:PageResponse|error? result = database:getPageDetails(routePath);
+            string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+            if userGroups is error {
+                log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+                return <http:InternalServerError>{
+                    body: constants:GET_USER_ROLE_ERROR
+                };
+            }
+            boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+            types:PageResponse|error? result = database:getPageDetails(routePath, isUser);
 
             if result is error {
                 string customError = "Error while getting page details";
@@ -1172,7 +1182,16 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
-        types:Section[]|error dbSections = database:getSectionByRoutePath('limit, offset, routePath, userEmail);
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        types:Section[]|error dbSections = database:getSectionByRoutePath('limit, offset, routePath, userEmail, isUser);
         if dbSections is error {
             log:printError("Error while fetching sections for route path.", dbSections);
             return <http:InternalServerError>{
@@ -1199,11 +1218,11 @@ service http:InterceptableService / on new http:Listener(9090) {
             });
 
             if userEmail is string {
-                analytics:VisitSummary|error hasSuggested = analytics:processRecentActivityForUser(userEmail);
+                analytics:VisitSummary|error hasSuggested = analytics:processRecentActivityForUser(userEmail, isUser);
                 boolean hasSuggestedContent = hasSuggested is analytics:VisitSummary;
 
                 boolean|error hasSuggestedFromPinned = database:hasSuggestedContentFromPinnedContents(
-                userEmail, suggestedContentsLimit, suggestedContentsThreshold);
+                userEmail, suggestedContentsLimit, suggestedContentsThreshold, isUser);
 
                 if hasSuggested is error {
                     log:printError("Error processing recent activity for suggested content.", hasSuggested);
@@ -1231,7 +1250,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                     });
                 }
 
-                boolean|error hasPinned = database:hasPinnedContent(userEmail);
+                boolean|error hasPinned = database:hasPinnedContent(userEmail, isUser);
                 if hasPinned is error {
                     log:printError("Error checking pinned content.", hasPinned);
                 } else if hasPinned == true {
@@ -1307,18 +1326,18 @@ service http:InterceptableService / on new http:Listener(9090) {
 
         if sectionId is int {
             if sectionId == RECENT_CONTENT_SECTION_ID {
-                contents = database:getRecentContents(userEmail, recentContentsLimit, 0);
+                contents = database:getRecentContents(userEmail, recentContentsLimit, 0, isUser);
             } else if sectionId == PINNED_CONTENT_SECTION_ID {
-                contents = database:getPinnedContents(userEmail, 'limit, 'offset);
+                contents = database:getPinnedContents(userEmail, 'limit, 'offset, isUser);
             } else if sectionId == SUGGESTED_CONTENT_SECTION_ID {
-                analytics:VisitSummary|error visitSummary = analytics:processRecentActivityForUser(userEmail);
+                analytics:VisitSummary|error visitSummary = analytics:processRecentActivityForUser(userEmail, isUser);
                 if visitSummary is error {
                     log:printWarn("Analytics unavailable. Using fallback suggestions", userEmail = userEmail);
-                    contents = database:getSuggestionsFromPinnedContents(userEmail, suggestedContentsLimit, 0);
+                    contents = database:getSuggestionsFromPinnedContents(userEmail, suggestedContentsLimit, 0, isUser);
                 } else {
                     log:printDebug("Analytics data loaded for suggested section", userEmail = userEmail);
                     contents = database:getSuggestionsFromRecentActivity(userEmail, visitSummary.searchedKeywords,
-                        visitSummary.viewedContentNames, suggestedContentsLimit, 0);
+                        visitSummary.viewedContentNames, suggestedContentsLimit, 0, isUser);
                 }
             } else {
                 boolean|error? exists = database:checkSectionExists((), (), sectionId);
@@ -1369,8 +1388,17 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
         types:ContentResponse[]|error contentResponse =
-        database:getPinnedContents(userEmail, 'limit, 'offset);
+        database:getPinnedContents(userEmail, 'limit, 'offset, isUser);
 
         if contentResponse is error {
             string customError = "Error while fetching pinned contents.";
@@ -2039,7 +2067,16 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
-        types:ContentResponse[]|error contentResponse = database:getContentsByText(userInput, userEmail);
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: constants:GET_USER_ROLE_ERROR
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        types:ContentResponse[]|error contentResponse = database:getContentsByText(userInput, userEmail, isUser);
         if contentResponse is error {
             log:printError(constants:GET_CONTENTS_BY_TEXT_ERROR, contentResponse);
             return <http:InternalServerError>{
@@ -2320,7 +2357,16 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
-        types:ContentResponse[]|error contentResponse = database:getContentsByTags(inputTags, userEmail);
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: constants:GET_USER_ROLE_ERROR
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        types:ContentResponse[]|error contentResponse = database:getContentsByTags(inputTags, userEmail, isUser);
         if contentResponse is error {
             log:printError(constants:GET_CONTENTS_BY_TAGS_ERROR, contentResponse);
             return <http:InternalServerError>{
@@ -2890,7 +2936,16 @@ service http:InterceptableService / on new http:Listener(9090) {
         if userEmail is error {
             return <http:InternalServerError>{body: constants:GET_USER_ID_ERROR};
         }
-        string[]|error trendingContentNames = analytics:processTrendingContents();
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
+        string[]|error trendingContentNames = analytics:processTrendingContents(isUser);
         if trendingContentNames is error {
             string customError = "Error while processing trending contents";
             log:printError(customError, trendingContentNames);
@@ -2901,7 +2956,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             return [];
         }
 
-        types:ContentResponse[]|error result = database:getTrendingContents(userEmail, trendingContentNames);
+        types:ContentResponse[]|error result = database:getTrendingContents(userEmail, trendingContentNames, isUser);
 
         if result is error {
             string customError = "Error while fetching trending contents";
@@ -2981,9 +3036,11 @@ service http:InterceptableService / on new http:Listener(9090) {
     #
     # + ctx - Request context
     # + layout - The layout to publish
+    # + basedOn - When the layout the admin started from was published ("none" if there was none); it is required, and if a
+    # newer layout has been published since, nothing is saved and the answer is 409
     # + return - Success or an error
-    resource function put admin/home\-layout(http:RequestContext ctx, types:HomeLayout layout)
-        returns http:Ok|http:Forbidden|http:BadRequest|http:InternalServerError {
+    resource function put admin/home\-layout(http:RequestContext ctx, types:HomeLayout layout, string? basedOn)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:Conflict|http:InternalServerError {
 
         string|error userEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
         if userEmail is error {
@@ -3000,10 +3057,36 @@ service http:InterceptableService / on new http:Listener(9090) {
             return http:FORBIDDEN;
         }
 
+        // The editor says which layout it started from, so a stale editor cannot overwrite a newer layout without being told.
+        string? startedFrom = basedOn;
+        if startedFrom is () || startedFrom.trim() == "" {
+            return <http:BadRequest>{body: {message: "The editor did not say which Home layout it started from. Reload the Home layout, then make your changes again."}};
+        }
+
         string? invalid = validateHomeLayout(layout);
         if invalid is string {
             log:printWarn("Refused a Home layout", reason = invalid);
             return <http:BadRequest>{body: {message: invalid}};
+        }
+
+        // A quick link or card must open a page that still exists: an editor opened before a page was deleted would otherwise bring it back.
+        string[] pagePaths = [...layout.quick.extra];
+        foreach types:HomeLayoutCard card in layout.today {
+            string? cardPath = card.pagePath;
+            if cardPath is string {
+                pagePaths.push(cardPath);
+            }
+        }
+        foreach string pagePath in pagePaths {
+            boolean|error livePage = database:isLiveRoutePath(pagePath);
+            if livePage is error {
+                string customError = "Error while checking a page of the Home layout";
+                log:printError(customError, livePage);
+                return <http:InternalServerError>{body: {message: customError}};
+            }
+            if !livePage {
+                return <http:BadRequest>{body: {message: "A quick link or card opens a page that doesn't exist any more. Remove it, then publish again."}};
+            }
         }
 
         foreach types:HomeLayoutCard card in layout.today {
@@ -3021,13 +3104,54 @@ service http:InterceptableService / on new http:Listener(9090) {
             }
         }
 
-        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii());
+        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii(), startedFrom);
+        if saved is database:MissingHomePageError {
+            return <http:BadRequest>{body: {message: "A quick link or card opens a page that doesn't exist any more. Remove it, then publish again."}};
+        }
+        if saved is database:StaleHomeLayoutError {
+            return <http:Conflict>{body: {message: "Someone else published a newer Home layout. Load it again, then make your changes again."}};
+        }
         if saved is error {
             string customError = "Error while publishing the Home layout";
             log:printError(customError, saved);
             return <http:InternalServerError>{body: {message: customError}};
         }
         return http:OK;
+    }
+
+    # List what Home shows for a page, section or content, so the admin is warned before it is deleted (admin only).
+    # Give exactly one of routeId, sectionId or contentId.
+    #
+    # + ctx - Request context
+    # + routeId - A page, counting its child pages and their contents
+    # + sectionId - A section, counting its contents
+    # + contentId - A content
+    # + return - The quick links and cards that would be removed, or an error
+    resource function get admin/home\-usage(http:RequestContext ctx, int? routeId, int? sectionId, int? contentId)
+        returns types:HomeUsage|http:Forbidden|http:BadRequest|http:InternalServerError {
+
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+        if !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups) {
+            log:printError(constants:UNAUTHORIZED_ACCESS_ERROR);
+            return http:FORBIDDEN;
+        }
+
+        int given = (routeId is int ? 1 : 0) + (sectionId is int ? 1 : 0) + (contentId is int ? 1 : 0);
+        if given != 1 {
+            return <http:BadRequest>{body: {message: "Give exactly one of routeId, sectionId or contentId."}};
+        }
+
+        string[]|error items = database:getHomeUsage(routeId, sectionId, contentId);
+        if items is error {
+            string customError = "Error while checking where Home uses this";
+            log:printError(customError, items);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return {items};
     }
 
     # Get the contents the current user last opened and verified viewing, newest first.
@@ -3044,8 +3168,17 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
         }
 
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
         int boundedLimit = 'limit < 1 ? 1 : ('limit > MAX_RECENTLY_VIEWED_LIMIT ? MAX_RECENTLY_VIEWED_LIMIT : 'limit);
-        types:ContentResponse[]|error result = database:getRecentlyViewedContents(userEmail, boundedLimit);
+        types:ContentResponse[]|error result = database:getRecentlyViewedContents(userEmail, boundedLimit, isUser);
         if result is error {
             string customError = "Error while fetching recently viewed contents";
             log:printError(customError, result);
@@ -3070,8 +3203,17 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
         }
 
+        string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+        if userGroups is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+            return <http:InternalServerError>{
+                body: {message: constants:GET_USER_ROLE_ERROR}
+            };
+        }
+        boolean isUser = !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+
         int boundedLimit = 'limit < 1 ? 1 : ('limit > MAX_MUST_READS_LIMIT ? MAX_MUST_READS_LIMIT : 'limit);
-        types:ContentResponse[]|error result = database:getMustReadContents(userEmail, boundedLimit, offset < 0 ? 0 : offset);
+        types:ContentResponse[]|error result = database:getMustReadContents(userEmail, boundedLimit, offset < 0 ? 0 : offset, isUser);
         if result is error {
             string customError = "Error while fetching must-read contents";
             log:printError(customError, result);

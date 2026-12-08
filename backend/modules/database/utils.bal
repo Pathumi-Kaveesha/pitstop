@@ -49,11 +49,12 @@ isolated function buildSqlUpdateQuery(sql:ParameterizedQuery mainQuery, sql:Para
 # + userEmail - User email
 # + suggestedContentsLimit - Number of records to retrieve
 # + suggestedContentsThreshold - Minimum number of suggestions required to show the section
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Whether to show suggested section or error
 public isolated function hasSuggestedContentFromPinnedContents(string userEmail, int suggestedContentsLimit,
-        int suggestedContentsThreshold) returns boolean|error {
+        int suggestedContentsThreshold, boolean isUser) returns boolean|error {
 
-    types:ContentResponse[]|error result = getSuggestionsFromPinnedContents(userEmail, suggestedContentsLimit, 0);
+    types:ContentResponse[]|error result = getSuggestionsFromPinnedContents(userEmail, suggestedContentsLimit, 0, isUser);
 
     if result is types:ContentResponse[] {
         if result.length() > suggestedContentsThreshold {
@@ -93,8 +94,10 @@ isolated function extractUniqueTags(types:ContentResponse[] contents) returns st
 # + uniqueTags - Unique tags
 # + searchedKeywords - Searched keywords
 # + 'limit - Number of records to retrieve
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Related contents or error
-isolated function getRelatedContents(string userEmail, string[] uniqueTags, string[] searchedKeywords, int 'limit)
+isolated function getRelatedContents(string userEmail, string[] uniqueTags, string[] searchedKeywords, int 'limit,
+        boolean isUser)
     returns types:ContentResponse[]|error {
 
     if uniqueTags.length() == 0 && searchedKeywords.length() == 0 {
@@ -103,7 +106,7 @@ isolated function getRelatedContents(string userEmail, string[] uniqueTags, stri
     }
 
     types:ContentResponse[] contents = check getContentsByTagsAndKeywords(
-            userEmail, uniqueTags, searchedKeywords, 'limit, 0);
+            userEmail, uniqueTags, searchedKeywords, 'limit, 0, isUser);
     log:printDebug("Related contents fetched", count = contents.length());
     return contents;
 }
@@ -114,9 +117,10 @@ isolated function getRelatedContents(string userEmail, string[] uniqueTags, stri
 # + relatedContents - Contents based on tags and keywords
 # + userEmail - User email
 # + 'limit - Maximum number of contents to return
+# + isUser - Whether the requester is not an admin; admins also see content on hidden pages
 # + return - Final merged and deduplicated contents or error
 isolated function mergeAndDeduplicateContents(types:ContentResponse[] viewedBasedContents,
-        types:ContentResponse[] relatedContents, string userEmail, int 'limit)
+        types:ContentResponse[] relatedContents, string userEmail, int 'limit, boolean isUser)
     returns types:ContentResponse[]|error {
 
     map<boolean> uniqueContentIds = {};
@@ -147,7 +151,7 @@ isolated function mergeAndDeduplicateContents(types:ContentResponse[] viewedBase
     // Fallback: pinned suggestions if still under limit
     if finalContents.length() < 'limit {
         int remaining = 'limit - finalContents.length();
-        types:ContentResponse[] fallback = check getSuggestionsFromPinnedContents(userEmail, remaining, 0);
+        types:ContentResponse[] fallback = check getSuggestionsFromPinnedContents(userEmail, remaining, 0, isUser);
 
         foreach var content in fallback {
             string key = content.contentId.toString();
@@ -668,6 +672,11 @@ isolated function buildDateRangePredicates(string? startDate, string? endDate, i
 
     return query;
 }
+
+# Leaves out what admins and analytics viewers did. Each event records, when it is saved, whether its user was one of them.
+#
+# + return - SQL query fragment, for a query that reads the activity log as `l`
+isolated function buildNonAdminPredicate() returns sql:ParameterizedQuery => ` AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isAdmin')), 'false') != 'true' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.isAnalyticsViewer')), 'false') != 'true'`;
 
 # Constructs parameterized SQL predicate for regional team filtering (supports multi-select).
 #

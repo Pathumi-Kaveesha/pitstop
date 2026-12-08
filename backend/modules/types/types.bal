@@ -851,6 +851,8 @@ public type HomeLayoutMaterial record {|
     string link;
     # Its type when it was chosen
     string 'type;
+    # False when the content is hidden, so Home leaves the card out; only read, ignored when publishing
+    boolean available?;
 |};
 
 # One card of Today's briefing.
@@ -909,4 +911,10 @@ public type HomeLayoutResponse record {|
     string publishedBy;
     # When it was published
     string publishedAt;
+|};
+
+# Where a page, section or content is used on Home, so an admin can be warned before deleting it.
+public type HomeUsage record {|
+    # One line for each quick link or card that would be removed
+    string[] items;
 |};
