@@ -3036,8 +3036,8 @@ service http:InterceptableService / on new http:Listener(9090) {
     #
     # + ctx - Request context
     # + layout - The layout to publish
-    # + basedOn - When the layout the admin started from was published ("none" if there was none); when it is given
-    # and a newer layout has been published since, nothing is saved and the answer is 409
+    # + basedOn - When the layout the admin started from was published ("none" if there was none); it is required, and if a
+    # newer layout has been published since, nothing is saved and the answer is 409
     # + return - Success or an error
     resource function put admin/home\-layout(http:RequestContext ctx, types:HomeLayout layout, string? basedOn)
         returns http:Ok|http:Forbidden|http:BadRequest|http:Conflict|http:InternalServerError {
@@ -3055,6 +3055,12 @@ service http:InterceptableService / on new http:Listener(9090) {
         if !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups) {
             log:printError(constants:UNAUTHORIZED_ACCESS_ERROR);
             return http:FORBIDDEN;
+        }
+
+        // The editor says which layout it started from, so a stale editor cannot overwrite a newer layout without being told.
+        string? startedFrom = basedOn;
+        if startedFrom is () || startedFrom.trim() == "" {
+            return <http:BadRequest>{body: {message: "The editor did not say which Home layout it started from. Reload the Home layout, then make your changes again."}};
         }
 
         string? invalid = validateHomeLayout(layout);
@@ -3098,7 +3104,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             }
         }
 
-        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii(), basedOn);
+        error? saved = database:saveHomeLayout(layout, userEmail.trim().toLowerAscii(), startedFrom);
         if saved is database:MissingHomePageError {
             return <http:BadRequest>{body: {message: "A quick link or card opens a page that doesn't exist any more. Remove it, then publish again."}};
         }

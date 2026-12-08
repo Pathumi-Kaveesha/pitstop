@@ -1739,15 +1739,15 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
 #
 # + layout - The layout to publish
 # + publishedBy - Email of the admin publishing it
-# + basedOn - When the layout the admin started from was published, or "none" if there was none; nil skips the check
+# + basedOn - When the layout the admin started from was published, or "none" if there was none
 # + return - Error or nil; StaleHomeLayoutError when someone else published after that
-public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy, string? basedOn = ())
+public isolated function saveHomeLayout(types:HomeLayout layout, string publishedBy, string basedOn)
         returns error? {
     transaction {
         // The page tree is locked first, like a page delete or move does, so a page cannot be deleted between the check of the pages
         // below and the save: its Home links would otherwise be put back after the delete had removed them.
         error? refusal = lockRouteTree();
-        if refusal is () && basedOn is string {
+        if refusal is () {
             string|error current = dbClient->queryRow(getHomeLayoutPublishedAtForUpdateQuery());
             if current is error && current !is sql:NoRowsError {
                 refusal = current;
