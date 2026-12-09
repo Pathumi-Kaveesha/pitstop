@@ -10,6 +10,10 @@
 | `003_journey_sections.sql` | Adds `journey_section`: the sections written by hand inside a journey stage |
 | `003_down.sql` | Rollback for 003: drops `journey_section` |
 
+## Rolling back
+
+Undo in the reverse order of applying. If 001 and 003 are both applied, run `003_down.sql` first and `001_down.sql` after it: `journey_section` refers to `journey_stage`, so 001's rollback fails while the sections table still exists.
+
 ## Where they run
 
 1. **Local MySQL 8** first, on a copy of the schema.

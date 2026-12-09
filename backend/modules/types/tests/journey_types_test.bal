@@ -164,7 +164,9 @@ function testValidateBlockRefusesIncompleteBlocks() {
         {"type": "cards", "mode": "flip", "cards": [{"title": "t", "body": "b", "stat": 3}]},
         {"type": "cards", "mode": "flip", "cards": [{"title": "t", "body": "b", "back": []}]},
         {"type": "tabs", "tabs": [{"label": "l", "paragraphs": ["p"], "bullets": "x"}]},
-        {"type": "tabs", "tabs": [{"label": "l", "paragraphs": ["p"], "bullets": [{}]}]}
+        {"type": "tabs", "tabs": [{"label": "l", "paragraphs": ["p"], "bullets": [{}]}]},
+        {"type": "table", "columns": ["Price"], "rows": [["100", "per seat"]]},
+        {"type": "quiz", "passMark": 2, "questions": [{"q": "q", "options": ["x", "y"], "answer": 0, "why": "w"}]}
     ];
     foreach map<json> block in blocks {
         test:assertTrue(validateBlock(block) is string, block.toJsonString());
@@ -191,4 +193,36 @@ function testValidateStageCreateChecksKeyNumberAndTitle() {
     test:assertTrue(validateStageCreate({'key: "Pricing", number: "8", title: "Pricing"}) is string, "key shape");
     test:assertTrue(validateStageCreate({'key: "pricing", number: "", title: "Pricing"}) is string, "number");
     test:assertTrue(validateStageCreate({'key: "pricing", number: "8", title: ""}) is string, "title");
+}
+
+@test:Config {}
+function testValidateBlockAllowsShortTableRowsAndFullPassMark() {
+    test:assertEquals(validateBlock({"type": "table", "columns": ["a", "b"], "rows": [["1"], ["1", "2"]]}), ());
+    test:assertEquals(validateBlock({"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x", "y"], "answer": 0, "why": "w"}]}), ());
+}
+
+@test:Config {}
+function testValidateStageDetailsChecksKnownFields() {
+    test:assertEquals(validateStageDetails({}), ());
+    test:assertEquals(validateStageDetails({"questionsToAsk": ["q"], "valuePoints": [{"title": "t", "text": "x"}],
+        "stories": [{"customer": "c", "contentId": null, "extra": 1}]}), ());
+    map<json>[] bad = [
+        {"questionsToAsk": null},
+        {"valuePoints": null},
+        {"stories": null},
+        {"valuePoints": [{"title": "Speed", "text": {}}]},
+        {"valuePoints": [{"title": 5}]},
+        {"stories": [{"customer": "Acme", "outcome": 123}]},
+        {"stories": [{"customer": "Acme", "industry": {}}]},
+        {"stories": [{"customer": "Acme", "contentId": "x"}]}
+    ];
+    foreach map<json> details in bad {
+        test:assertTrue(validateStageDetails(details) is string, details.toJsonString());
+    }
+}
+
+@test:Config {}
+function testValidateStageUpdateLimitsOwnerEmailLength() {
+    test:assertEquals(validateStageUpdate({ownerEmail: "a@b.co"}), ());
+    test:assertTrue(validateStageUpdate({ownerEmail: "x".padStart(95, "x") + "@b.com"}) is string, "over 100 characters");
 }

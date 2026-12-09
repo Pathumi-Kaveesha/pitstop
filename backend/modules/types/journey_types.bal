@@ -321,8 +321,8 @@ public isolated function validateStageUpdate(StageUpdate update) returns string?
         return "summary must be at most 4000 characters";
     }
     string? ownerEmail = update?.ownerEmail;
-    if ownerEmail is string && !re `[^@\s]+@[^@\s]+\.[^@\s]+`.isFullMatch(ownerEmail) {
-        return "ownerEmail must be an email address";
+    if ownerEmail is string && (ownerEmail.length() > 100 || !re `[^@\s]+@[^@\s]+\.[^@\s]+`.isFullMatch(ownerEmail)) {
+        return "ownerEmail must be an email address of at most 100 characters";
     }
     map<json>? details = update?.details;
     if details is map<json> {
@@ -331,7 +331,29 @@ public isolated function validateStageUpdate(StageUpdate update) returns string?
     return;
 }
 
-# Check a stage's guidance: the lists and their limits.
+# A guidance list: empty when left out, otherwise a list within its limit. A present `null` is not a list.
+isolated function guidanceList(map<json> details, string name, int max) returns json[]|string {
+    if !details.hasKey(name) {
+        return [];
+    }
+    json value = details[name];
+    if value !is json[] || value.length() > max {
+        return string `${name} must be a list of at most ${max} entries`;
+    }
+    return value;
+}
+
+# Whether an optional text field is left out or text within the limit. A present `null` is not left out.
+isolated function optionalLabel(map<json> m, string name, int max) returns boolean {
+    if !m.hasKey(name) {
+        return true;
+    }
+    json value = m[name];
+    return value is string && value.length() <= max;
+}
+
+# Check a stage's guidance: the lists and the known fields of their entries. Fields that are not
+# listed here are kept as they are.
 #
 # + details - Guidance
 # + return - Why it is refused, or () if it is acceptable
@@ -339,32 +361,33 @@ public isolated function validateStageDetails(map<json> details) returns string?
     if details.toJsonString().length() > MAX_DETAILS_LENGTH {
         return "details are too long";
     }
-    json questions = details["questionsToAsk"] ?: [];
-    if questions !is json[] || questions.length() > 20 {
-        return "questionsToAsk must be a list of at most 20 questions";
+    json[]|string questions = guidanceList(details, "questionsToAsk", 20);
+    if questions is string {
+        return questions;
     }
     foreach json q in questions {
         if q !is string || q.length() > 300 {
             return "each question must be text of at most 300 characters";
         }
     }
-    json valuePoints = details["valuePoints"] ?: [];
-    if valuePoints !is json[] || valuePoints.length() > 20 {
-        return "valuePoints must be a list of at most 20 points";
+    json[]|string valuePoints = guidanceList(details, "valuePoints", 20);
+    if valuePoints is string {
+        return valuePoints;
     }
     foreach json point in valuePoints {
-        if point !is map<json> || point["title"] !is string || point["title"].toString().length() > 120
-                || point["text"].toString().length() > 600 {
+        if point !is map<json> || !isLabel(point["title"], 120) || !optionalLabel(point, "text", 600) {
             return "each value point needs a title of at most 120 characters and text of at most 600";
         }
     }
-    json stories = details["stories"] ?: [];
-    if stories !is json[] || stories.length() > 12 {
-        return "stories must be a list of at most 12 stories";
+    json[]|string stories = guidanceList(details, "stories", 12);
+    if stories is string {
+        return stories;
     }
     foreach json story in stories {
-        if story !is map<json> || story["customer"] !is string || story["customer"].toString().length() > 120 {
-            return "each story needs a customer of at most 120 characters";
+        if story !is map<json> || !isLabel(story["customer"], 120) || !optionalLabel(story, "industry", 60)
+                || !optionalLabel(story, "region", 60) || !optionalLabel(story, "outcome", 300)
+                || (story.hasKey("contentId") && story["contentId"] !is int?) {
+            return "each story needs a customer of at most 120 characters, and its other fields must be valid";
         }
     }
     return;
@@ -630,7 +653,8 @@ public isolated function validateBlock(map<json> block) returns string? {
                 && rows.length() <= MAX_BLOCK_ENTRIES;
             if ok && rows is json[] {
                 foreach json row in rows {
-                    if !isTextList(row) {
+                    // A row may be shorter than the header (the rest is blank) but never longer.
+                    if !isTextList(row) || (<json[]>row).length() > (<json[]>columns).length() {
                         ok = false;
                     }
                 }
@@ -645,7 +669,8 @@ public isolated function validateBlock(map<json> block) returns string? {
             json passMark = block["passMark"];
             ok = passMark is int && passMark >= 0 && isEntries(block["questions"], q => isLabel(q["q"], 300)
                 && isTextList(q["options"]) && (<json[]>q["options"]).length() >= 2 && q["answer"] is int
-                && <int>q["answer"] >= 0 && <int>q["answer"] < (<json[]>q["options"]).length() && isText(q["why"]));
+                && <int>q["answer"] >= 0 && <int>q["answer"] < (<json[]>q["options"]).length() && isText(q["why"]))
+                && passMark <= (<json[]>block["questions"]).length();
         }
     }
     return ok ? () : "the section is not a complete block of a known type";

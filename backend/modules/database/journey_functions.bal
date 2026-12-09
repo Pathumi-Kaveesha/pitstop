@@ -454,13 +454,21 @@ isolated function saveProductOrder(string[] codes) returns error? {
 # + return - The stage as saved, () if there is no such stage, or an error
 public isolated function setStageSections(string code, string stageKey, types:SectionInput[] sections, string email)
         returns types:Stage|error? {
-    boolean found = false;
+    types:Stage? saved = ();
     transaction {
         error? failure = ();
         StoredStage|error? stored = lockStage(code, stageKey);
         if stored is StoredStage {
-            found = true;
             failure = replaceStageSections(stored.stageId, sections, email);
+            if failure is () {
+                // Read inside the transaction, so the answer is the list this request saved and not a later one.
+                types:Stage|error? reread = getStage(code, stageKey);
+                if reread is error {
+                    failure = reread;
+                } else {
+                    saved = reread;
+                }
+            }
         } else if stored is error {
             failure = stored;
         }
@@ -471,7 +479,7 @@ public isolated function setStageSections(string code, string stageKey, types:Se
             check commit;
         }
     }
-    return found ? check getStage(code, stageKey) : ();
+    return saved;
 }
 
 isolated function replaceStageSections(int stageId, types:SectionInput[] sections, string email) returns error? {
