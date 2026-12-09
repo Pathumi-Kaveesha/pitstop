@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import pitstop.constants;
 import pitstop.entity;
 import pitstop.types;
 
@@ -112,7 +113,8 @@ public isolated function buildRouteTree(types:Route[] allRoutes) returns types:R
         menuItem: route.menuItem,
         routeOrder: route.routeOrder,
         children: [],
-        isRouteVisible: route.isRouteVisible
+        isRouteVisible: route.isRouteVisible,
+        thumbnail: route.thumbnail
     }
     select [key, value];
 
@@ -259,7 +261,7 @@ public isolated function validateHomeLayout(types:HomeLayout layout) returns str
             return "A material card needs a material to open.";
         }
         string? scene = card.scene;
-        if scene is string && HOME_CARD_SCENES.indexOf(scene) is () {
+        if scene is string && constants:PICTURE_SCENES.indexOf(scene) is () {
             return "A card has an unknown picture.";
         }
         string? showFrom = card.showFrom;
