@@ -579,9 +579,12 @@ components:
         id: { type: integer }
         title: { type: string, maxLength: 100 }
         block:
-          nullable: true
-          allOf: [{ $ref: "#/components/schemas/Block" }]
           description: Null when the stored section can't be read; the web app shows a notice for it
+          oneOf:
+            - $ref: "#/components/schemas/Block"
+            - type: object
+              nullable: true
+              enum: [null]
         order: { type: integer }
 
     JourneySectionInput:
