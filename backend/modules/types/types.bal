@@ -29,8 +29,8 @@ public type RoutePayload record {|
     string title;
     # Page description
     string? description = ();
-    # Page thumbnail
-    @constraint:String {pattern: constants:URL}
+    # Page picture: a web address, or `scene:` and the name of one of the app's flight pictures
+    @constraint:String {pattern: constants:PAGE_PICTURE}
     string? thumbnail = ();
     # Navbar item name
     string label;
@@ -426,6 +426,8 @@ public type RouteResponse record {|
     RouteResponse[] children;
     # Route visibility status
     boolean isRouteVisible?;
+    # Page picture
+    string thumbnail?;
 |};
 
 # Page response.

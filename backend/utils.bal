@@ -112,7 +112,8 @@ public isolated function buildRouteTree(types:Route[] allRoutes) returns types:R
         menuItem: route.menuItem,
         routeOrder: route.routeOrder,
         children: [],
-        isRouteVisible: route.isRouteVisible
+        isRouteVisible: route.isRouteVisible,
+        thumbnail: route.thumbnail
     }
     select [key, value];
 
