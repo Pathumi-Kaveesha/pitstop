@@ -4822,6 +4822,41 @@ service http:InterceptableService / on new http:Listener(9090) {
         return journey;
     }
 
+    # Get a page of a product's Library items: everything in the Library that belongs to the product,
+    # newest first. Deleted items are left out, and so are hidden ones unless the caller is a Sales Admin.
+    # A draft product's content is visible only to Sales Admins.
+    #
+    # + code - Product code
+    # + 'limit - Items on a page, at most 100
+    # + offset - Items to skip
+    # + ctx - Request context
+    # + return - The page, or an error response
+    resource function get products/[string code]/contents(http:RequestContext ctx, int 'limit = 24, int offset = 0)
+            returns types:ProductContents|http:BadRequest|http:NotFound|http:InternalServerError {
+        if !types:isValidCode(code) {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        if 'limit < 1 || 'limit > types:MAX_PRODUCT_CONTENTS_PAGE || offset < 0 {
+            return <http:BadRequest>{body: {message: string `limit must be 1 to ${types:MAX_PRODUCT_CONTENTS_PAGE} and offset 0 or more`}};
+        }
+        boolean|error isAdmin = authorization:isSalesAdmin(ctx);
+        if isAdmin is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, isAdmin);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:ProductContents|error? page = database:getProductContents(code, !isAdmin, 'limit, offset);
+        if page is error {
+            string customError = "Error while fetching the product's content";
+            log:printError(customError, page, code = code);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if page is () {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        return page;
+    }
+
     # Change a stage's text and settings. Sales Admin only. A change is not a review:
     # send `markReviewed` to record the caller and the time as the last review.
     #
