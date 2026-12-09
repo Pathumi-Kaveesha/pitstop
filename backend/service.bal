@@ -4821,6 +4821,381 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
         return journey;
     }
+
+    # Change a stage's text and settings. Sales Admin only. A change is not a review:
+    # send `markReviewed` to record the caller and the time as the last review.
+    #
+    # + code - Product code
+    # + stageKey - Stage key
+    # + update - Fields to change; fields left out stay as they are
+    # + ctx - Request context
+    # + return - The stage as saved, or an error response
+    resource function patch products/[string code]/journey/stages/[string stageKey](
+            types:StageUpdate update, http:RequestContext ctx)
+            returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) || !types:isValidCode(stageKey) {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        string? invalid = types:validateStageUpdate(update);
+        if invalid is string {
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:Stage|error? stage = database:updateStage(code, stageKey, update, email);
+        if stage is error {
+            string customError = "Error while changing the stage";
+            log:printError(customError, stage, code = code, stageKey = stageKey);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if stage is () {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        return stage;
+    }
+
+    # Replace a stage's items with the list sent, in that order. Sales Admin only.
+    #
+    # + code - Product code
+    # + stageKey - Stage key
+    # + payload - The stage's whole list of items
+    # + ctx - Request context
+    # + return - The stage as saved, or an error response
+    resource function put products/[string code]/journey/stages/[string stageKey]/items(
+            types:StageItemsPayload payload, http:RequestContext ctx)
+            returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) || !types:isValidCode(stageKey) {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        string? invalid = types:validateStageItems(payload.items);
+        if invalid is string {
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:Stage|error? stage = database:setStageItems(code, stageKey, payload.items, email);
+        if stage is database:InvalidStageItemError {
+            return <http:BadRequest>{body: {message: stage.message()}};
+        }
+        if stage is error {
+            string customError = "Error while saving the stage's items";
+            log:printError(customError, stage, code = code, stageKey = stageKey);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if stage is () {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        return stage;
+    }
+
+    # Replace a stage's written sections with the list sent, in that order. Sales Admin only.
+    #
+    # + code - Product code
+    # + stageKey - Stage key
+    # + payload - The stage's whole list of sections
+    # + ctx - Request context
+    # + return - The stage as saved, or an error response
+    resource function put products/[string code]/journey/stages/[string stageKey]/sections(
+            types:SectionsPayload payload, http:RequestContext ctx)
+            returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) || !types:isValidCode(stageKey) {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        string? invalid = types:validateSections(payload.sections);
+        if invalid is string {
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:Stage|error? stage = database:setStageSections(code, stageKey, payload.sections, email);
+        if stage is error {
+            string customError = "Error while saving the stage's sections";
+            log:printError(customError, stage, code = code, stageKey = stageKey);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if stage is () {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        return stage;
+    }
+
+    # Add a stage at the end of a product's journey. Sales Admin only.
+    #
+    # + code - Product code
+    # + stage - The stage to add
+    # + ctx - Request context
+    # + return - The stage as saved, or an error response
+    resource function post products/[string code]/journey/stages(types:StageCreate stage, http:RequestContext ctx)
+            returns http:Created|http:BadRequest|http:Forbidden|http:NotFound|http:Conflict|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        string? invalid = types:validateStageCreate(stage);
+        if invalid is string {
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:Stage|error? created = database:createStage(code, stage, email);
+        if created is database:StageKeyTakenError {
+            return <http:Conflict>{body: {message: created.message()}};
+        }
+        if created is error {
+            string customError = "Error while adding the stage";
+            log:printError(customError, created, code = code);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if created is () {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        return <http:Created>{body: created};
+    }
+
+    # Remove a stage from a journey, with its materials and sections. Sales Admin only.
+    #
+    # + code - Product code
+    # + stageKey - Stage key
+    # + ctx - Request context
+    # + return - No Content, or an error response
+    resource function delete products/[string code]/journey/stages/[string stageKey](http:RequestContext ctx)
+            returns http:NoContent|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) || !types:isValidCode(stageKey) {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        boolean|error removed = database:deleteStage(code, stageKey);
+        if removed is error {
+            string customError = "Error while removing the stage";
+            log:printError(customError, removed, code = code, stageKey = stageKey);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if !removed {
+            return <http:NotFound>{body: {message: "Stage not found"}};
+        }
+        return http:NO_CONTENT;
+    }
+
+    # Set the order of a product's stages. Sales Admin only.
+    #
+    # + code - Product code
+    # + newOrder - Every stage key of the journey, in the new order
+    # + ctx - Request context
+    # + return - No Content, or an error response
+    resource function put products/[string code]/journey/stages/'order(types:StageOrder newOrder, http:RequestContext ctx)
+            returns http:NoContent|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        boolean|error done = database:orderStages(code, newOrder.keys);
+        if done is database:InvalidOrderError {
+            return <http:BadRequest>{body: {message: done.message()}};
+        }
+        if done is error {
+            string customError = "Error while ordering the stages";
+            log:printError(customError, done, code = code);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if !done {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        return http:NO_CONTENT;
+    }
+
+    # Create a product, with the journey stages from the template. Sales Admin only.
+    # A new product is a draft unless `status` says otherwise.
+    #
+    # + product - The product to create
+    # + ctx - Request context
+    # + return - The created product, or an error response
+    resource function post products(types:ProductCreate product, http:RequestContext ctx)
+            returns http:Created|http:BadRequest|http:Forbidden|http:Conflict|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        string? invalid = types:validateProductCreate(product);
+        if invalid is string {
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:Product|error created = database:createProduct(product, email);
+        if created is database:ProductCodeTakenError {
+            return <http:Conflict>{body: {message: created.message()}};
+        }
+        if created is error {
+            string customError = "Error while creating the product";
+            log:printError(customError, created, code = product.code);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return <http:Created>{body: created};
+    }
+
+    # Change a product. Sales Admin only. Its code can't be changed.
+    #
+    # + code - Product code
+    # + update - Fields to change; fields left out stay as they are
+    # + ctx - Request context
+    # + return - The product as saved, or an error response
+    resource function patch products/[string code](types:ProductUpdate update, http:RequestContext ctx)
+            returns types:Product|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        string? invalid = types:validateProductUpdate(update);
+        if invalid is string {
+            return <http:BadRequest>{body: {message: invalid}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        types:Product|error? product = database:updateProduct(code, update, email);
+        if product is error {
+            string customError = "Error while changing the product";
+            log:printError(customError, product, code = code);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if product is () {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        return product;
+    }
+
+    # Remove a product. Sales Admin only. Its Library items stay, without the product.
+    #
+    # + code - Product code
+    # + ctx - Request context
+    # + return - No Content, or an error response
+    resource function delete products/[string code](http:RequestContext ctx)
+            returns http:NoContent|http:Forbidden|http:NotFound|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+        if !types:isValidCode(code) {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        string|error email = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+        if email is error {
+            log:printError(constants:GET_USER_ROLE_ERROR, email);
+            return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+        }
+
+        boolean|error removed = database:deleteProduct(code, email);
+        if removed is error {
+            string customError = "Error while removing the product";
+            log:printError(customError, removed, code = code);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if !removed {
+            return <http:NotFound>{body: {message: "Product not found"}};
+        }
+        return http:NO_CONTENT;
+    }
+
+    # Set the display order of the products. Sales Admin only.
+    #
+    # + newOrder - Every product code, in the new order
+    # + ctx - Request context
+    # + return - No Content, or an error response
+    resource function put products/'order(types:CodeOrder newOrder, http:RequestContext ctx)
+            returns http:NoContent|http:BadRequest|http:Forbidden|http:InternalServerError {
+        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        if denied is http:Forbidden {
+            return denied;
+        }
+        if denied is http:InternalServerError {
+            return denied;
+        }
+
+        error? saved = database:orderProducts(newOrder.codes);
+        if saved is database:InvalidOrderError {
+            return <http:BadRequest>{body: {message: saved.message()}};
+        }
+        if saved is error {
+            string customError = "Error while ordering the products";
+            log:printError(customError, saved);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return http:NO_CONTENT;
+    }
 }
 
 # Mark a content as a must-read, or take it off, for an admin.

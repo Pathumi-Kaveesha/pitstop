@@ -16,6 +16,8 @@
 
 import pitstop.types;
 
+import ballerina/sql;
+
 # List products in display order.
 #
 # + isUser - Whether the caller is not a Sales Admin (drafts are left out)
@@ -67,6 +69,17 @@ public isolated function getJourney(string code, boolean isUser) returns types:J
     types:StageItemRow[] itemRows = check from types:StageItemRow row in itemStream
         select row;
 
+    stream<types:JourneySectionRow, error?> sectionStream = dbClient->query(getJourneySectionsQuery(product.id));
+    types:JourneySectionRow[] sectionRows = check from types:JourneySectionRow row in sectionStream
+        select row;
+    map<types:JourneySection[]> sectionsByStage = {};
+    foreach types:JourneySectionRow row in sectionRows {
+        string stageId = row.stageId.toString();
+        types:JourneySection[] sections = sectionsByStage[stageId] ?: [];
+        sections.push({id: row.sectionId, title: row.title, block: types:parseBlock(row.block), 'order: row.sectionOrder});
+        sectionsByStage[stageId] = sections;
+    }
+
     map<types:StageItem[]> itemsByStage = {};
     foreach types:StageItemRow row in itemRows {
         string stageId = row.stageId.toString();
@@ -94,7 +107,8 @@ public isolated function getJourney(string code, boolean isUser) returns types:J
             ownerEmail: row.ownerEmail,
             lastReviewedBy: row.lastReviewedBy,
             lastReviewedOn: row.lastReviewedOn,
-            items: itemsByStage[row.stageId.toString()] ?: []
+            items: itemsByStage[row.stageId.toString()] ?: [],
+            sections: sectionsByStage[row.stageId.toString()] ?: []
         });
     }
     return {product, stages};
@@ -121,3 +135,482 @@ isolated function toLibraryItem(types:StageItemRow row) returns types:LibraryIte
     updatedOn: row.updatedOn,
     lastVerifiedOn: row.lastVerifiedOn
 };
+
+# The values a stage is saved with once a change has been merged into what was stored.
+type StageValues record {|
+    # Number shown on the stage path
+    string number;
+    # Title
+    string title;
+    # The question this stage answers
+    string? question;
+    # Summary
+    string? summary;
+    # Guidance as JSON text
+    string details;
+    # Shown with an Internal only badge
+    boolean internalOnly;
+    # Who keeps this stage up to date
+    string? ownerEmail;
+|};
+
+# A stage as stored, before a change is merged in.
+type StoredStage record {|
+    # Stage ID
+    int stageId;
+    # Number shown on the stage path
+    string displayNumber;
+    # Title
+    string title;
+    # The question this stage answers
+    string? question;
+    # Summary
+    string? summary;
+    # Guidance as JSON text
+    string? details;
+    # Shown with an Internal only badge
+    boolean internalOnly;
+    # Who keeps this stage up to date
+    string? ownerEmail;
+|};
+
+# Raised when the items sent for a stage can't all be placed.
+public type InvalidStageItemError distinct error;
+
+# Change a stage's text and settings.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + update - Changes; fields left out stay as they are
+# + email - Who made the change
+# + return - The stage as saved, () if there is no such stage, or an error
+public isolated function updateStage(string code, string stageKey, types:StageUpdate update, string email)
+        returns types:Stage|error? {
+    boolean found = false;
+    transaction {
+        error? failure = ();
+        StoredStage|error? stored = lockStage(code, stageKey);
+        if stored is StoredStage {
+            found = true;
+            failure = saveStageUpdate(stored, update, email);
+        } else if stored is error {
+            failure = stored;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return found ? check getStage(code, stageKey) : ();
+}
+
+# Merge a change into a locked stage and save it.
+#
+# + stored - The stage as stored
+# + update - Changes
+# + email - Who made the change
+# + return - An error if it could not be saved
+isolated function saveStageUpdate(StoredStage stored, types:StageUpdate update, string email) returns error? {
+    json storedDetails = types:parseStageDetails(stored.details);
+    map<json> currentDetails = storedDetails is map<json> ? storedDetails : {};
+    map<json> details = update?.details ?: currentDetails;
+    StageValues merged = {
+        number: update?.number ?: stored.displayNumber,
+        title: update?.title ?: stored.title,
+        question: update.hasKey("question") ? update?.question : stored.question,
+        summary: update.hasKey("summary") ? update?.summary : stored.summary,
+        details: details.toJsonString(),
+        internalOnly: update?.internalOnly ?: stored.internalOnly,
+        ownerEmail: update.hasKey("ownerEmail") ? update?.ownerEmail : stored.ownerEmail
+    };
+    _ = check dbClient->execute(updateStageQuery(stored.stageId, merged, email, update.markReviewed));
+}
+
+# Replace a stage's items with the list given, in that order.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + items - Items, in order
+# + email - Who made the change
+# + return - The stage as saved, () if there is no such stage, or an error. An
+# InvalidStageItemError means an item is not a live Library item.
+public isolated function setStageItems(string code, string stageKey, types:StageItemInput[] items, string email)
+        returns types:Stage|error? {
+    boolean found = false;
+    transaction {
+        error? failure = ();
+        StoredStage|error? stored = lockStage(code, stageKey);
+        if stored is StoredStage {
+            found = true;
+            failure = replaceStageItems(stored.stageId, items, email);
+        } else if stored is error {
+            failure = stored;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return found ? check getStage(code, stageKey) : ();
+}
+
+# Check every item is a live Library item, then replace the stage's items.
+#
+# + stageId - Stage ID
+# + items - Items, in order
+# + email - Who made the change
+# + return - An InvalidStageItemError if an item isn't live, or another error
+isolated function replaceStageItems(int stageId, types:StageItemInput[] items, string email) returns error? {
+    foreach types:StageItemInput item in items {
+        if !check isLiveContent(item.contentId) {
+            return error InvalidStageItemError(string `Item ${item.contentId} is not in the Library`);
+        }
+    }
+    _ = check dbClient->execute(clearStageItemsQuery(stageId));
+    int position = 0;
+    foreach types:StageItemInput item in items {
+        position += 1;
+        _ = check dbClient->execute(addStageItemQuery(stageId, position, item, email));
+    }
+}
+
+# Read and lock one stage for a change.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + return - The stored stage, () if there is none, or an error
+isolated function lockStage(string code, string stageKey) returns StoredStage|error? {
+    stream<StoredStage, error?> result = dbClient->query(getStageForUpdateQuery(code, stageKey));
+    StoredStage[] stages = check from StoredStage row in result
+        select row;
+    return stages.length() > 0 ? stages[0] : ();
+}
+
+# Read one stage with its items, as a Sales Admin sees it.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + return - The stage, () if there is none, or an error
+isolated function getStage(string code, string stageKey) returns types:Stage|error? {
+    types:Journey? journey = check getJourney(code, false);
+    if journey is () {
+        return;
+    }
+    foreach types:Stage stage in journey.stages {
+        if stage.'key == stageKey {
+            return stage;
+        }
+    }
+    return;
+}
+
+# The values a product is saved with once a change has been merged in.
+type ProductValues record {|
+    # Display name
+    string name;
+    # Name for tight places
+    string? shortName;
+    # Description
+    string? description;
+    # Photo scene
+    string scene;
+    # Accent colour token
+    string? accent;
+    # DRAFT or PUBLISHED
+    string status;
+|};
+
+# Raised when a product code is taken, even by a product that was removed.
+public type ProductCodeTakenError distinct error;
+
+# Raised when a new order doesn't list every code exactly once.
+public type InvalidOrderError distinct error;
+
+# Create a product at the end of the list, with the template's journey stages.
+#
+# + product - Product to create
+# + email - Who created it
+# + return - The product, or an error. ProductCodeTakenError means the code is used.
+public isolated function createProduct(types:ProductCreate product, string email) returns types:Product|error {
+    transaction {
+        error? failure = addProduct(product, email);
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    types:Product? created = check getProductByCode(product.code, false);
+    return created ?: error("The product was not found after it was created");
+}
+
+isolated function addProduct(types:ProductCreate product, string email) returns error? {
+    stream<record {|int product_id;|}, error?> taken = dbClient->query(productCodeExistsQuery(product.code));
+    record {|record {|int product_id;|} value;|}? row = check taken.next();
+    check taken.close();
+    if row !is () {
+        return error ProductCodeTakenError("That code is already used");
+    }
+    sql:ExecutionResult added = check dbClient->execute(addProductQuery(product, email));
+    int|string? productId = added.lastInsertId;
+    if productId !is int {
+        return error("No product ID after the insert");
+    }
+    _ = check dbClient->execute(copyTemplateStagesQuery(productId, email));
+}
+
+# Change a product's details.
+#
+# + code - Product code
+# + update - Changes; fields left out stay as they are
+# + email - Who made the change
+# + return - The product as saved, () if there is none, or an error
+public isolated function updateProduct(string code, types:ProductUpdate update, string email)
+        returns types:Product|error? {
+    types:Product? stored = check getProductByCode(code, false);
+    if stored is () {
+        return;
+    }
+    ProductValues merged = {
+        name: update?.name ?: stored.name,
+        shortName: update.hasKey("shortName") ? update?.shortName : stored.shortName,
+        description: update.hasKey("description") ? update?.description : stored.description,
+        scene: update?.scene ?: stored.scene,
+        accent: update.hasKey("accent") ? update?.accent : stored.accent,
+        status: update?.status ?: stored.status
+    };
+    _ = check dbClient->execute(updateProductQuery(stored.id, merged, email));
+    return getProductByCode(code, false);
+}
+
+# Remove a product. Its Library items stay, without the product.
+#
+# + code - Product code
+# + email - Who removed it
+# + return - True if it was removed, false if there is no such product, or an error
+public isolated function deleteProduct(string code, string email) returns boolean|error {
+    types:Product? stored = check getProductByCode(code, false);
+    if stored is () {
+        return false;
+    }
+    transaction {
+        error? failure = removeProduct(stored.id, email);
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return true;
+}
+
+isolated function removeProduct(int productId, string email) returns error? {
+    _ = check dbClient->execute(deleteProductQuery(productId, email));
+    _ = check dbClient->execute(clearContentProductQuery(productId));
+}
+
+# Set the display order of the products.
+#
+# + codes - Every live product code, in the new order
+# + return - An InvalidOrderError if the list isn't every code once, or another error
+public isolated function orderProducts(string[] codes) returns error? {
+    transaction {
+        error? failure = saveProductOrder(codes);
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+}
+
+isolated function saveProductOrder(string[] codes) returns error? {
+    stream<record {|string code;|}, error?> current = dbClient->query(liveProductCodesQuery());
+    string[] existing = check from record {|string code;|} row in current
+        select row.code;
+    if types:validateCodeOrder(codes, existing) is string {
+        return error InvalidOrderError("List every product code exactly once");
+    }
+    int position = 0;
+    foreach string code in codes {
+        position += 1;
+        _ = check dbClient->execute(setProductOrderQuery(code, position));
+    }
+}
+
+# Replace a stage's written sections with the list given, in that order.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + sections - Sections, in order
+# + email - Who made the change
+# + return - The stage as saved, () if there is no such stage, or an error
+public isolated function setStageSections(string code, string stageKey, types:SectionInput[] sections, string email)
+        returns types:Stage|error? {
+    boolean found = false;
+    transaction {
+        error? failure = ();
+        StoredStage|error? stored = lockStage(code, stageKey);
+        if stored is StoredStage {
+            found = true;
+            failure = replaceStageSections(stored.stageId, sections, email);
+        } else if stored is error {
+            failure = stored;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return found ? check getStage(code, stageKey) : ();
+}
+
+isolated function replaceStageSections(int stageId, types:SectionInput[] sections, string email) returns error? {
+    _ = check dbClient->execute(clearStageSectionsQuery(stageId));
+    int position = 0;
+    foreach types:SectionInput section in sections {
+        position += 1;
+        _ = check dbClient->execute(addJourneySectionQuery(stageId, position, section.title, section.block.toJsonString(), email));
+    }
+}
+
+# Raised when a product already has a stage with this key.
+public type StageKeyTakenError distinct error;
+
+# Add a stage at the end of a product's journey.
+#
+# + code - Product code
+# + stage - The stage
+# + email - Who added it
+# + return - The stage, () if there is no such product, or an error. StageKeyTakenError means the key is used.
+public isolated function createStage(string code, types:StageCreate stage, string email) returns types:Stage|error? {
+    boolean found = false;
+    transaction {
+        error? failure = ();
+        int|error? productId = lockProductId(code);
+        if productId is int {
+            found = true;
+            failure = addStage(productId, stage, email);
+        } else if productId is error {
+            failure = productId;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return found ? check getStage(code, stage.'key) : ();
+}
+
+isolated function lockProductId(string code) returns int|error? {
+    stream<record {|int product_id;|}, error?> result = dbClient->query(liveProductIdQuery(code));
+    int[] ids = check from record {|int product_id;|} row in result
+        select row.product_id;
+    return ids.length() > 0 ? ids[0] : ();
+}
+
+isolated function lockStageKeys(int productId) returns string[]|error {
+    stream<record {|string stage_key;|}, error?> result = dbClient->query(stageKeysQuery(productId));
+    return from record {|string stage_key;|} row in result
+        select row.stage_key;
+}
+
+isolated function addStage(int productId, types:StageCreate stage, string email) returns error? {
+    string[] keys = check lockStageKeys(productId);
+    if keys.indexOf(stage.'key) is int {
+        return error StageKeyTakenError("A stage with this key already exists");
+    }
+    _ = check dbClient->execute(addStageQuery(productId, stage, keys.length() + 1, email));
+    // Deleted stages leave gaps in the numbering; close them so positions are 1 to n again.
+    string[] all = [...keys, stage.'key];
+    int position = 0;
+    foreach string key in all {
+        position += 1;
+        _ = check dbClient->execute(setStageOrderQuery(productId, key, position));
+    }
+}
+
+# Remove a stage from a journey, with its items and sections.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + return - True if it was removed, false if there was no such stage, or an error
+public isolated function deleteStage(string code, string stageKey) returns boolean|error {
+    boolean removed = false;
+    transaction {
+        error? failure = ();
+        int|error? productId = lockProductId(code);
+        if productId is int {
+            string[]|error keys = lockStageKeys(productId);
+            if keys is string[] && keys.indexOf(stageKey) is int {
+                sql:ExecutionResult|error result = dbClient->execute(deleteStageQuery(productId, stageKey));
+                if result is error {
+                    failure = result;
+                } else {
+                    removed = true;
+                }
+            } else if keys is error {
+                failure = keys;
+            }
+        } else if productId is error {
+            failure = productId;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return removed;
+}
+
+# Set the order of a product's stages.
+#
+# + code - Product code
+# + keys - Every stage key of the journey, in the new order
+# + return - True if done, false if there is no such product, or an error. InvalidOrderError means
+# the list isn't every key once.
+public isolated function orderStages(string code, string[] keys) returns boolean|error {
+    boolean found = false;
+    transaction {
+        error? failure = ();
+        int|error? productId = lockProductId(code);
+        if productId is int {
+            found = true;
+            failure = saveStageOrder(productId, keys);
+        } else if productId is error {
+            failure = productId;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
+    }
+    return found;
+}
+
+isolated function saveStageOrder(int productId, string[] keys) returns error? {
+    string[] existing = check lockStageKeys(productId);
+    if types:validateCodeOrder(keys, existing) is string {
+        return error InvalidOrderError("List every stage key exactly once");
+    }
+    int position = 0;
+    foreach string key in keys {
+        position += 1;
+        _ = check dbClient->execute(setStageOrderQuery(productId, key, position));
+    }
+}

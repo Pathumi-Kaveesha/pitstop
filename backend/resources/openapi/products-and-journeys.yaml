@@ -384,6 +384,40 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/ServerError" }
 
+  /products/{code}/journey/stages/{stageKey}/sections:
+    parameters:
+      - $ref: "#/components/parameters/ProductCode"
+      - $ref: "#/components/parameters/StageKey"
+    put:
+      tags: [Journeys]
+      summary: Replace a stage's written sections, in order (Sales Admin)
+      description: |
+        The journey page saves a stage's whole list of sections at once. At most 30 sections.
+        Each block is checked before anything is saved; one bad block refuses the whole list.
+      operationId: setStageSections
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sections]
+              properties:
+                sections:
+                  type: array
+                  maxItems: 30
+                  items: { $ref: "#/components/schemas/JourneySectionInput" }
+      responses:
+        "200":
+          description: The stage as saved, with its sections
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
   /library/contents:
     get:
       tags: [Library]
@@ -617,7 +651,7 @@ components:
 
     Stage:
       type: object
-      required: [key, number, title, order, internalOnly, items]
+      required: [key, number, title, order, internalOnly, items, sections]
       properties:
         key: { $ref: "#/components/schemas/Code" }
         number: { type: string, example: "1.1" }
@@ -633,6 +667,10 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/StageItem" }
+        sections:
+          type: array
+          description: Sections written by hand for this stage, in order
+          items: { $ref: "#/components/schemas/JourneySection" }
 
     StageDetails:
       type: object
@@ -687,6 +725,35 @@ components:
         internalOnly: { type: boolean }
         ownerEmail: { type: string, format: email, nullable: true }
         markReviewed: { type: boolean }
+
+    JourneySection:
+      type: object
+      required: [id, title, block, order]
+      properties:
+        id: { type: integer }
+        title: { type: string, maxLength: 100 }
+        block: { $ref: "#/components/schemas/Block" }
+        order: { type: integer }
+
+    JourneySectionInput:
+      type: object
+      required: [title, block]
+      properties:
+        title: { type: string, maxLength: 100 }
+        block: { $ref: "#/components/schemas/Block" }
+
+    Block:
+      type: object
+      required: [type]
+      description: |
+        One section's content, by `type`. The API refuses a block that is not complete.
+        text: paragraphs[], bullets[]?. cards: mode (static, flip, filter), cards[{title, body, tag?, stat?, back?}].
+        tabs: tabs[{label, paragraphs[], bullets[]?}]. steps: mode (deck, stepper), steps[{title, body}].
+        accordion: items[{label, detail}]. table: columns[], rows[][]. callout: kind (info, internal, gap), text.
+        quiz: passMark, questions[{q, options[] (2 or more), answer (index), why}].
+      properties:
+        type: { type: string, enum: [text, cards, tabs, steps, accordion, table, callout, quiz] }
+      additionalProperties: true
 
     StageItemInput:
       type: object

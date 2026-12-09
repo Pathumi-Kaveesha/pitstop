@@ -7,6 +7,8 @@
 | `001_products_topics_journeys.sql` | Adds `product`, `topic`, `journey_stage_template` (with the 10 stages), `journey_stage` and `journey_stage_item`, and the nullable `product_id` and `topic_id` columns on `content` |
 | `001_down.sql` | Rollback for 001 (and 002): removes exactly what they added |
 | `002_backfill_products_topics.sql` | One-off: gives existing content its product and topic from the page (by ID) it sits on. Fill in its steps 1 and 3 before running |
+| `003_journey_sections.sql` | Adds `journey_section`: the sections written by hand inside a journey stage |
+| `003_down.sql` | Rollback for 003: drops `journey_section` |
 
 ## Where they run
 

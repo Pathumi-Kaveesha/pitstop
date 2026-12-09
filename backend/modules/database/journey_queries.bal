@@ -14,6 +14,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import pitstop.types;
+
 import ballerina/sql;
 
 // Queries for products, topics and sales journeys. Tables:
@@ -146,3 +148,219 @@ isolated function getJourneyItemsQuery(int productId, boolean isUser) returns sq
         AND c.is_deleted = false
         AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
     ORDER BY s.stage_order, si.item_order, si.stage_item_id`;
+
+# Query to find a stage of a live product, whatever the product's status.
+#
+# + code - Product code
+# + stageKey - Stage key
+# + return - Stage lookup query
+isolated function getStageForUpdateQuery(string code, string stageKey) returns sql:ParameterizedQuery => `
+    SELECT
+        s.stage_id AS stageId,
+        s.display_number AS displayNumber,
+        s.title,
+        s.question,
+        s.summary,
+        CAST(s.details AS CHAR) AS details,
+        s.internal_only AS internalOnly,
+        s.owner_email AS ownerEmail
+    FROM journey_stage s
+    JOIN product p ON p.product_id = s.product_id
+    WHERE p.code = ${code} AND p.is_deleted = false AND s.stage_key = ${stageKey}
+    FOR UPDATE`;
+
+# Query to save a stage's text and settings.
+#
+# + stageId - Stage ID
+# + stage - Values to store
+# + email - Who made the change
+# + markReviewed - Whether this also counts as a review
+# + return - Update query
+isolated function updateStageQuery(int stageId, StageValues stage, string email, boolean markReviewed)
+        returns sql:ParameterizedQuery => `
+    UPDATE journey_stage SET
+        display_number = ${stage.number},
+        title = ${stage.title},
+        question = ${stage.question},
+        summary = ${stage.summary},
+        details = ${stage.details},
+        internal_only = ${stage.internalOnly},
+        owner_email = ${stage.ownerEmail},
+        last_reviewed_by = IF(${markReviewed}, ${email}, last_reviewed_by),
+        last_reviewed_on = IF(${markReviewed}, CURRENT_TIMESTAMP, last_reviewed_on),
+        updated_by = ${email}
+    WHERE stage_id = ${stageId}`;
+
+# Query to remove all items from a stage.
+#
+# + stageId - Stage ID
+# + return - Delete query
+isolated function clearStageItemsQuery(int stageId) returns sql:ParameterizedQuery =>
+    `DELETE FROM journey_stage_item WHERE stage_id = ${stageId}`;
+
+# Query to place an item in a stage.
+#
+# + stageId - Stage ID
+# + position - Position within the stage
+# + item - Item to place
+# + email - Who placed it
+# + return - Insert query
+isolated function addStageItemQuery(int stageId, int position, types:StageItemInput item, string email)
+        returns sql:ParameterizedQuery => `
+    INSERT INTO journey_stage_item (stage_id, content_id, item_order, note, is_slide, added_by)
+    VALUES (${stageId}, ${item.contentId}, ${position}, ${item.note}, ${item.isSlide}, ${email})`;
+
+# Query to find a product's ID by code, deleted or not (codes are never reused).
+#
+# + code - Product code
+# + return - Query
+isolated function productCodeExistsQuery(string code) returns sql:ParameterizedQuery =>
+    `SELECT product_id FROM product WHERE code = ${code} FOR UPDATE`;
+
+# Query to add a product at the end of the list.
+#
+# + product - Product to add
+# + email - Who added it
+# + return - Insert query
+isolated function addProductQuery(types:ProductCreate product, string email) returns sql:ParameterizedQuery => `
+    INSERT INTO product (code, name, short_name, description, scene, accent, display_order, status, created_by)
+    SELECT ${product.code}, ${product.name}, ${product.shortName}, ${product.description}, ${product.scene},
+        ${product.accent}, COALESCE(MAX(display_order), 0) + 1, ${product.status}, ${email}
+    FROM product WHERE is_deleted = false`;
+
+# Query to give a new product the template's stages.
+#
+# + productId - Product ID
+# + email - Who added the product
+# + return - Insert query
+isolated function copyTemplateStagesQuery(int productId, string email) returns sql:ParameterizedQuery => `
+    INSERT INTO journey_stage (product_id, stage_key, display_number, title, stage_order, internal_only, created_by)
+    SELECT ${productId}, stage_key, display_number, title, stage_order, internal_only, ${email}
+    FROM journey_stage_template
+    ORDER BY stage_order`;
+
+# Query to save a product's details.
+#
+# + productId - Product ID
+# + product - Values to store
+# + email - Who made the change
+# + return - Update query
+isolated function updateProductQuery(int productId, ProductValues product, string email)
+        returns sql:ParameterizedQuery => `
+    UPDATE product SET
+        name = ${product.name},
+        short_name = ${product.shortName},
+        description = ${product.description},
+        scene = ${product.scene},
+        accent = ${product.accent},
+        status = ${product.status},
+        updated_by = ${email}
+    WHERE product_id = ${productId}`;
+
+# Query to remove a product. Its items keep existing but lose the product.
+#
+# + productId - Product ID
+# + email - Who removed it
+# + return - Update query
+isolated function deleteProductQuery(int productId, string email) returns sql:ParameterizedQuery =>
+    `UPDATE product SET is_deleted = true, updated_by = ${email} WHERE product_id = ${productId}`;
+
+# Query to clear the product from its Library items.
+#
+# + productId - Product ID
+# + return - Update query
+isolated function clearContentProductQuery(int productId) returns sql:ParameterizedQuery =>
+    `UPDATE content SET product_id = NULL WHERE product_id = ${productId}`;
+
+# Query to list live product codes in display order.
+#
+# + return - Query
+isolated function liveProductCodesQuery() returns sql:ParameterizedQuery =>
+    `SELECT code FROM product WHERE is_deleted = false ORDER BY display_order, name FOR UPDATE`;
+
+# Query to set a product's position.
+#
+# + code - Product code
+# + position - Position
+# + return - Update query
+isolated function setProductOrderQuery(string code, int position) returns sql:ParameterizedQuery =>
+    `UPDATE product SET display_order = ${position} WHERE code = ${code} AND is_deleted = false`;
+
+# Query to list the sections written for a product's journey.
+#
+# + productId - Product ID
+# + return - Section query
+isolated function getJourneySectionsQuery(int productId) returns sql:ParameterizedQuery => `
+    SELECT
+        sec.stage_id AS stageId,
+        sec.section_id AS sectionId,
+        sec.title,
+        CAST(sec.block AS CHAR) AS block,
+        sec.section_order AS sectionOrder
+    FROM journey_section sec
+    JOIN journey_stage s ON s.stage_id = sec.stage_id
+    WHERE s.product_id = ${productId}
+    ORDER BY s.stage_order, sec.section_order, sec.section_id`;
+
+# Query to remove all written sections from a stage.
+#
+# + stageId - Stage ID
+# + return - Delete query
+isolated function clearStageSectionsQuery(int stageId) returns sql:ParameterizedQuery =>
+    `DELETE FROM journey_section WHERE stage_id = ${stageId}`;
+
+# Query to add a written section to a stage.
+#
+# + stageId - Stage ID
+# + position - Position within the stage
+# + title - Section title
+# + block - The block as JSON text
+# + email - Who wrote it
+# + return - Insert query
+isolated function addJourneySectionQuery(int stageId, int position, string title, string block, string email)
+        returns sql:ParameterizedQuery => `
+    INSERT INTO journey_section (stage_id, section_order, title, block, created_by, updated_by)
+    VALUES (${stageId}, ${position}, ${title}, ${block}, ${email}, ${email})`;
+
+# Query to find a product's ID by code, whatever its status.
+#
+# + code - Product code
+# + return - Query
+isolated function liveProductIdQuery(string code) returns sql:ParameterizedQuery =>
+    `SELECT product_id FROM product WHERE code = ${code} AND is_deleted = false FOR UPDATE`;
+
+# Query to list a product's stage keys in order, locking them.
+#
+# + productId - Product ID
+# + return - Query
+isolated function stageKeysQuery(int productId) returns sql:ParameterizedQuery =>
+    `SELECT stage_key FROM journey_stage WHERE product_id = ${productId} ORDER BY stage_order, stage_id FOR UPDATE`;
+
+# Query to add a stage at a position of a journey.
+#
+# + productId - Product ID
+# + stage - The stage
+# + position - Position in the journey
+# + email - Who added it
+# + return - Insert query
+isolated function addStageQuery(int productId, types:StageCreate stage, int position, string email)
+        returns sql:ParameterizedQuery => `
+    INSERT INTO journey_stage (product_id, stage_key, display_number, title, question, internal_only, stage_order, created_by, updated_by)
+    VALUES (${productId}, ${stage.'key}, ${stage.number}, ${stage.title}, ${stage.question}, ${stage.internalOnly}, ${position}, ${email}, ${email})`;
+
+# Query to remove a stage, with its items and sections.
+#
+# + productId - Product ID
+# + stageKey - Stage key
+# + return - Delete query
+isolated function deleteStageQuery(int productId, string stageKey) returns sql:ParameterizedQuery =>
+    `DELETE FROM journey_stage WHERE product_id = ${productId} AND stage_key = ${stageKey}`;
+
+# Query to set a stage's position.
+#
+# + productId - Product ID
+# + stageKey - Stage key
+# + position - Position
+# + return - Update query
+isolated function setStageOrderQuery(int productId, string stageKey, int position) returns sql:ParameterizedQuery =>
+    `UPDATE journey_stage SET stage_order = ${position} WHERE product_id = ${productId} AND stage_key = ${stageKey}`;

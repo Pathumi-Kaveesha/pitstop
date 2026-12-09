@@ -58,3 +58,130 @@ function testParseStageDetailsFallsBackToAnEmptyObject() {
     test:assertEquals(parseStageDetails("[1, 2]"), {}, "a list, not an object");
     test:assertEquals(parseStageDetails("null"), {}, "JSON null");
 }
+
+@test:Config {}
+function testValidateStageUpdateAcceptsPartialChanges() {
+    test:assertEquals(validateStageUpdate({}), ());
+    test:assertEquals(validateStageUpdate({title: "Discovery", question: (), markReviewed: true}), ());
+    test:assertEquals(validateStageUpdate({ownerEmail: "someone@example.com"}), ());
+}
+
+@test:Config {}
+function testValidateStageUpdateRefusesBadFields() {
+    test:assertTrue(validateStageUpdate({title: " "}) is string, "blank title");
+    test:assertTrue(validateStageUpdate({number: "12345678901"}) is string, "long number");
+    test:assertTrue(validateStageUpdate({question: "q".padStart(301, "q")}) is string, "long question");
+    test:assertTrue(validateStageUpdate({summary: "s".padStart(4001, "s")}) is string, "long summary");
+    test:assertTrue(validateStageUpdate({ownerEmail: "not an email"}) is string, "bad email");
+}
+
+@test:Config {}
+function testValidateStageDetails() {
+    test:assertEquals(validateStageDetails({}), ());
+    test:assertEquals(validateStageDetails({
+        questionsToAsk: ["How do you expose APIs today?"],
+        valuePoints: [{title: "Speed", text: "Ship faster"}],
+        stories: [{customer: "Acme", outcome: "Cut costs"}]
+    }), ());
+    test:assertTrue(validateStageDetails({questionsToAsk: "one question"}) is string, "not a list");
+    test:assertTrue(validateStageDetails({questionsToAsk: [1]}) is string, "not text");
+    test:assertTrue(validateStageDetails({valuePoints: [{text: "no title"}]}) is string, "no title");
+    test:assertTrue(validateStageDetails({stories: [{industry: "no customer"}]}) is string, "no customer");
+    string[] many = from int i in 0 ..< 21 select "q";
+    test:assertTrue(validateStageDetails({questionsToAsk: many}) is string, "too many questions");
+}
+
+@test:Config {}
+function testValidateStageItems() {
+    test:assertEquals(validateStageItems([]), ());
+    test:assertEquals(validateStageItems([{contentId: 1}, {contentId: 2, note: "Start here", isSlide: true}]), ());
+    test:assertTrue(validateStageItems([{contentId: 1}, {contentId: 1}]) is string, "duplicate");
+    test:assertTrue(validateStageItems([{contentId: 1, note: "n".padStart(301, "n")}]) is string, "long note");
+    StageItemInput[] tooMany = from int i in 0 ..< 101 select {contentId: i};
+    test:assertTrue(validateStageItems(tooMany) is string, "over the limit");
+}
+
+@test:Config {}
+function testValidateProductCreate() {
+    test:assertEquals(validateProductCreate({code: "apim", name: "API Manager"}), ());
+    test:assertTrue(validateProductCreate({code: "APIM", name: "x"}) is string, "bad code");
+    test:assertTrue(validateProductCreate({code: "apim", name: ""}) is string, "blank name");
+    test:assertTrue(validateProductCreate({code: "apim", name: "x", scene: "beach"}) is string, "bad scene");
+    test:assertTrue(validateProductCreate({code: "apim", name: "x", status: "LIVE"}) is string, "bad status");
+    test:assertTrue(validateProductCreate({code: "apim", name: "x", shortName: "s".padStart(31, "s")}) is string, "long short name");
+}
+
+@test:Config {}
+function testValidateProductUpdate() {
+    test:assertEquals(validateProductUpdate({}), ());
+    test:assertEquals(validateProductUpdate({shortName: (), status: "PUBLISHED", scene: "radar"}), ());
+    test:assertTrue(validateProductUpdate({name: " "}) is string, "blank name");
+    test:assertTrue(validateProductUpdate({status: "draft"}) is string, "status is case sensitive");
+}
+
+@test:Config {}
+function testValidateCodeOrder() {
+    test:assertEquals(validateCodeOrder(["b", "a"], ["a", "b"]), ());
+    test:assertTrue(validateCodeOrder(["a"], ["a", "b"]) is string, "missing");
+    test:assertTrue(validateCodeOrder(["a", "a"], ["a", "b"]) is string, "duplicate");
+    test:assertTrue(validateCodeOrder(["a", "c"], ["a", "b"]) is string, "unknown");
+}
+
+@test:Config {}
+function testValidateBlockAcceptsEveryKnownBlock() {
+    map<json>[] blocks = [
+        {"type": "text", "paragraphs": ["a"], "bullets": ["b"]},
+        {"type": "cards", "mode": "flip", "cards": [{"title": "t", "body": "b", "back": "x"}]},
+        {"type": "tabs", "tabs": [{"label": "l", "paragraphs": ["p"]}]},
+        {"type": "steps", "mode": "deck", "steps": [{"title": "t", "body": ""}]},
+        {"type": "accordion", "items": [{"label": "l", "detail": "d"}]},
+        {"type": "table", "columns": ["a", "b"], "rows": [["1", "2"], ["3"]]},
+        {"type": "callout", "kind": "gap", "text": "no pricing"},
+        {"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x", "y"], "answer": 1, "why": "w"}]}
+    ];
+    foreach map<json> block in blocks {
+        test:assertEquals(validateBlock(block), (), block.toJsonString());
+    }
+}
+
+@test:Config {}
+function testValidateBlockRefusesIncompleteBlocks() {
+    map<json>[] blocks = [
+        {"type": "html", "body": "<b>x</b>"},
+        {"paragraphs": ["a"]},
+        {"type": "text", "paragraphs": "a"},
+        {"type": "cards", "mode": "grid", "cards": [{"title": "t", "body": "b"}]},
+        {"type": "tabs", "tabs": []},
+        {"type": "steps", "mode": "deck", "steps": [{"title": " ", "body": ""}]},
+        {"type": "table", "columns": [], "rows": []},
+        {"type": "table", "columns": ["a"], "rows": [[1]]},
+        {"type": "callout", "kind": "warning", "text": "x"},
+        {"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x", "y"], "answer": 2, "why": "w"}]},
+        {"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x"], "answer": 0, "why": "w"}]}
+    ];
+    foreach map<json> block in blocks {
+        test:assertTrue(validateBlock(block) is string, block.toJsonString());
+    }
+}
+
+@test:Config {}
+function testValidateSectionsChecksTitlesAndCount() {
+    map<json> ok = {"type": "text", "paragraphs": ["a"]};
+    test:assertEquals(validateSections([{title: "Intro", block: ok}]), ());
+    test:assertTrue(validateSections([{title: " ", block: ok}]) is string, "blank title");
+    test:assertTrue(validateSections([{title: "x".padStart(101, "x"), block: ok}]) is string, "long title");
+    SectionInput[] many = [];
+    foreach int i in 0 ..< MAX_STAGE_SECTIONS + 1 {
+        many.push({title: "s", block: ok});
+    }
+    test:assertTrue(validateSections(many) is string, "too many");
+}
+
+@test:Config {}
+function testValidateStageCreateChecksKeyNumberAndTitle() {
+    test:assertEquals(validateStageCreate({'key: "pricing", number: "8", title: "Pricing"}), ());
+    test:assertTrue(validateStageCreate({'key: "order", number: "8", title: "Pricing"}) is string, "reserved key");
+    test:assertTrue(validateStageCreate({'key: "Pricing", number: "8", title: "Pricing"}) is string, "key shape");
+    test:assertTrue(validateStageCreate({'key: "pricing", number: "", title: "Pricing"}) is string, "number");
+    test:assertTrue(validateStageCreate({'key: "pricing", number: "8", title: ""}) is string, "title");
+}
