@@ -373,6 +373,12 @@ paths:
                   type: array
                   maxItems: 30
                   items: { $ref: "#/components/schemas/JourneySectionInput" }
+                basedOn:
+                  type: string
+                  description: |
+                    The stage's `sectionsRevision` that this list was built from. If someone has changed the sections
+                    since, the save is refused with 409 and nothing is changed. Left out, the list is saved without
+                    that check.
       responses:
         "200":
           description: The stage as saved, with its sections
@@ -383,7 +389,9 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: A section in the list has an id this stage does not have, because someone else removed it. Nothing was saved.
+          description: |
+            Nothing was saved: either `basedOn` is no longer the stage's current `sectionsRevision` (someone else
+            changed the sections), or a section in the list has an id this stage no longer has (someone removed it).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -433,9 +441,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     ServerError:
-      description: |
-        Something failed on the server. The body is the `Error` object, except when the caller's roles could not be
-        read: the shared access check then answers with a plain-text message.
+      description: Something failed on the server
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -538,7 +544,7 @@ components:
 
     Stage:
       type: object
-      required: [key, number, title, order, internalOnly, items, sections]
+      required: [key, number, title, order, internalOnly, items, sections, sectionsRevision]
       properties:
         key: { $ref: "#/components/schemas/Code" }
         number: { type: string, example: "1.1" }
@@ -558,6 +564,11 @@ components:
           type: array
           description: Sections written by hand for this stage, in order
           items: { $ref: "#/components/schemas/JourneySection" }
+        sectionsRevision:
+          type: string
+          description: |
+            Identifies the list of sections as it is now. It changes when a section is added, removed, moved or edited.
+            Send it back as `basedOn` when saving the sections.
 
     StageDetails:
       type: object

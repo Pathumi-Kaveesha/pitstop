@@ -16,6 +16,7 @@
 
 import pitstop.types;
 
+import ballerina/crypto;
 import ballerina/sql;
 
 # List products in display order.
@@ -108,7 +109,8 @@ public isolated function getJourney(string code, boolean isUser) returns types:J
             lastReviewedBy: row.lastReviewedBy,
             lastReviewedOn: row.lastReviewedOn,
             items: itemsByStage[row.stageId.toString()] ?: [],
-            sections: sectionsByStage[row.stageId.toString()] ?: []
+            sections: sectionsByStage[row.stageId.toString()] ?: [],
+            sectionsRevision: sectionsRevision(sectionsByStage[row.stageId.toString()] ?: [])
         });
     }
     return {product, stages};
@@ -176,6 +178,19 @@ type StoredStage record {|
 
 # Raised when the items sent for a stage can't all be placed.
 public type InvalidStageItemError distinct error;
+
+# Identify a list of sections as it is now: it changes when a section is added, removed, moved or edited.
+#
+# + sections - The stage's sections, in order
+# + return - A short fingerprint of the list
+isolated function sectionsRevision(types:JourneySection[] sections) returns string {
+    string[] parts = from types:JourneySection section in sections
+        select string `${section.id}|${section.'order}|${section.title}|${section.block.toJsonString()}`;
+    return crypto:hashMd5(string:'join("\n", ...parts).toBytes()).toBase16();
+}
+
+# Raised when a stage's sections were changed by someone else after the list being saved was read.
+public type SectionsChangedError distinct error;
 
 # Change a stage's text and settings.
 #
@@ -551,15 +566,28 @@ isolated function saveProductOrder(string[] codes) returns error? {
 # + stageKey - Stage key
 # + sections - Sections, in order
 # + email - Who made the change
-# + return - The stage as saved, () if there is no such stage, or an error
-public isolated function setStageSections(string code, string stageKey, types:SectionInput[] sections, string email)
-        returns types:Stage|error? {
+# + basedOn - The sectionsRevision the list was built from, or () to save without the check
+# + return - The stage as saved, () if there is no such stage, or an error. SectionsChangedError means someone else
+# changed the sections since basedOn.
+public isolated function setStageSections(string code, string stageKey, types:SectionInput[] sections, string email,
+        string? basedOn = ()) returns types:Stage|error? {
     types:Stage? saved = ();
     transaction {
         error? failure = ();
         StoredStage|error? stored = lockStage(code, stageKey);
         if stored is StoredStage {
-            failure = replaceStageSections(stored.stageId, sections, email);
+            if basedOn is string {
+                // The stage is locked, so nobody can change its sections between this check and the save below.
+                types:Stage|error? current = getStage(code, stageKey);
+                if current is error {
+                    failure = current;
+                } else if current is types:Stage && current.sectionsRevision != basedOn {
+                    failure = error SectionsChangedError("Someone else changed this stage's sections. Reload to see the current list, then save again");
+                }
+            }
+            if failure is () {
+                failure = replaceStageSections(stored.stageId, sections, email);
+            }
             if failure is () {
                 // Read inside the transaction, so the answer is the list this request saved and not a later one.
                 types:Stage|error? reread = getStage(code, stageKey);

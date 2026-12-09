@@ -85,6 +85,25 @@ SELECT b.`route_id`, b.`distance`, m.`product_code`, m.`topic_code`
 FROM `below` b
 JOIN `migration_area_map` m ON m.`route_id` = b.`mapped_route_id`;
 
+-- Step 4b. Anything that makes the mapping unsafe to apply. Step 5 changes nothing while this
+-- has rows, and the report at the end lists them: fix the mapping or the data, then run again.
+DROP TABLE IF EXISTS `migration_blockers`;
+CREATE TABLE `migration_blockers` AS
+SELECT 'product code is missing or removed' AS problem, m.`product_code` AS detail
+FROM `migration_area_map` m
+LEFT JOIN `product` p ON p.`code` = m.`product_code` AND p.`is_deleted` = 0
+WHERE m.`product_code` IS NOT NULL AND p.`product_id` IS NULL
+UNION ALL
+SELECT 'topic code is missing or removed', m.`topic_code`
+FROM `migration_area_map` m
+LEFT JOIN `topic` tp ON tp.`code` = m.`topic_code` AND tp.`is_deleted` = 0
+WHERE m.`topic_code` IS NOT NULL AND tp.`topic_id` IS NULL
+UNION ALL
+SELECT 'pages more than 50 levels below a listed page, under page', CAST(a.`route_id` AS CHAR)
+FROM `migration_page_area` a
+JOIN `route` r ON r.`parent_id` = a.`route_id`
+WHERE a.`distance` = 50;
+
 -- Step 5. Fill each item from the nearest listed page at or above it. An item's page is
 -- its own route, or else its section's route.
 UPDATE `content` c
@@ -97,7 +116,8 @@ SET c.`product_id` = (
         ORDER BY a.`distance`
         LIMIT 1),
     c.`updated_on` = c.`updated_on`
-WHERE c.`product_id` IS NULL AND c.`is_deleted` = 0;
+WHERE c.`product_id` IS NULL AND c.`is_deleted` = 0
+  AND NOT EXISTS (SELECT 1 FROM `migration_blockers`);
 
 UPDATE `content` c
 LEFT JOIN `section` s ON s.`section_id` = c.`section_id`
@@ -109,11 +129,15 @@ SET c.`topic_id` = (
         ORDER BY a.`distance`
         LIMIT 1),
     c.`updated_on` = c.`updated_on`
-WHERE c.`topic_id` IS NULL AND c.`is_deleted` = 0;
+WHERE c.`topic_id` IS NULL AND c.`is_deleted` = 0
+  AND NOT EXISTS (SELECT 1 FROM `migration_blockers`);
 
 DROP TABLE `migration_page_area`;
 
--- Step 6. Report: how many live items each product and topic now has, and how many have
+-- Step 6. Report. First, anything that stopped step 5 (no rows means nothing did).
+SELECT `problem`, `detail` FROM `migration_blockers`;
+
+-- Then how many live items each product and topic now has, and how many have
 -- neither (they still appear in search and on their legacy pages; the content editor does
 -- not set a product or topic yet, so they stay unassigned until the page mapping above
 -- covers their pages and this script is run again).
@@ -131,3 +155,5 @@ WHERE c.`is_deleted` = 0 AND c.`product_id` IS NULL AND c.`topic_id` IS NULL;
 
 -- Drop the mapping table once the report looks right:
 -- DROP TABLE `migration_area_map`;
+
+DROP TABLE `migration_blockers`;

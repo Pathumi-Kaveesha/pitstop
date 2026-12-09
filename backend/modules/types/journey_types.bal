@@ -143,6 +143,9 @@ public type Stage record {|
     StageItem[] items;
     # The sections written for it, in order
     JourneySection[] sections;
+    # Identifies this list of sections as it is now. A save sends it back as `basedOn`; it changes whenever a section
+    # is added, removed, moved or edited
+    string sectionsRevision;
 |};
 
 # A product's sales journey.
@@ -562,6 +565,9 @@ public type SectionInput record {|
 public type SectionsPayload record {|
     # Sections, in order
     SectionInput[] sections;
+    # The `sectionsRevision` of the stage that the list was built from. When it is no longer the stage's current one,
+    # the save is refused with 409 so another editor's change is not overwritten. Left out to save without the check
+    string basedOn?;
 |};
 
 # The most sections one stage may hold.

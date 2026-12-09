@@ -4868,7 +4868,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     resource function patch products/[string code]/journey/stages/[string stageKey](
             types:StageUpdate update, http:RequestContext ctx)
             returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -4910,7 +4910,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     resource function put products/[string code]/journey/stages/[string stageKey]/items(
             types:StageItemsPayload payload, http:RequestContext ctx)
             returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -4955,7 +4955,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     resource function put products/[string code]/journey/stages/[string stageKey]/sections(
             types:SectionsPayload payload, http:RequestContext ctx)
             returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:Conflict|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -4975,7 +4975,10 @@ service http:InterceptableService / on new http:Listener(9090) {
             return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
         }
 
-        types:Stage|error? stage = database:setStageSections(code, stageKey, payload.sections, email);
+        types:Stage|error? stage = database:setStageSections(code, stageKey, payload.sections, email, payload?.basedOn);
+        if stage is database:SectionsChangedError {
+            return <http:Conflict>{body: {message: stage.message()}};
+        }
         if stage is database:SectionGoneError {
             return <http:Conflict>{body: {message: stage.message()}};
         }
@@ -4998,7 +5001,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - The stage as saved, or an error response
     resource function post products/[string code]/journey/stages(types:StageCreate stage, http:RequestContext ctx)
             returns http:Created|http:BadRequest|http:Forbidden|http:NotFound|http:Conflict|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5041,7 +5044,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - No Content, or an error response
     resource function delete products/[string code]/journey/stages/[string stageKey](http:RequestContext ctx)
             returns http:NoContent|http:Forbidden|http:NotFound|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5071,7 +5074,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - No Content, or an error response
     resource function put products/[string code]/journey/stages/'order(types:StageOrder newOrder, http:RequestContext ctx)
             returns http:NoContent|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5104,7 +5107,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - The created product, or an error response
     resource function post products(types:ProductCreate product, http:RequestContext ctx)
             returns http:Created|http:BadRequest|http:Forbidden|http:Conflict|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5141,7 +5144,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - The product as saved, or an error response
     resource function patch products/[string code](types:ProductUpdate update, http:RequestContext ctx)
             returns types:Product|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5180,7 +5183,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - No Content, or an error response
     resource function delete products/[string code](http:RequestContext ctx)
             returns http:NoContent|http:Forbidden|http:NotFound|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5215,7 +5218,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - No Content, or an error response
     resource function put products/'order(types:CodeOrder newOrder, http:RequestContext ctx)
             returns http:NoContent|http:BadRequest|http:Forbidden|http:InternalServerError {
-        http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+        http:Forbidden|http:InternalServerError? denied = journeyAdminCheck(ctx);
         if denied is http:Forbidden {
             return denied;
         }
@@ -5272,4 +5275,17 @@ isolated function changeMustRead(http:RequestContext ctx, int contentId, boolean
         return <http:InternalServerError>{body: {message: customError}};
     }
     return http:OK;
+}
+
+# Check the caller is a Sales Admin for a journey write. Same as the shared check, except that a failure to read the
+# caller's roles is answered with the JSON error object these endpoints document, not plain text.
+#
+# + ctx - Request context
+# + return - () for a Sales Admin, or the error response
+isolated function journeyAdminCheck(http:RequestContext ctx) returns http:Forbidden|http:InternalServerError? {
+    http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
+    if denied is http:InternalServerError {
+        return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+    }
+    return denied;
 }
