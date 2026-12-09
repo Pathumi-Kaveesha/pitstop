@@ -550,6 +550,8 @@ public type JourneySectionRow record {|
 
 # One section to save.
 public type SectionInput record {|
+    # The section's ID when it already exists: it is kept, with who wrote it and when. Left out for a new section.
+    int id?;
     # Title
     string title;
     # The block
@@ -684,7 +686,15 @@ public isolated function validateSections(SectionInput[] sections) returns strin
     if sections.length() > MAX_STAGE_SECTIONS {
         return string `a stage holds at most ${MAX_STAGE_SECTIONS} sections`;
     }
+    map<boolean> seen = {};
     foreach SectionInput section in sections {
+        int? id = section?.id;
+        if id is int {
+            if seen.hasKey(id.toString()) {
+                return "a section appears twice in the list";
+            }
+            seen[id.toString()] = true;
+        }
         if section.title.trim().length() == 0 || section.title.length() > 100 {
             return "a section's title must be 1 to 100 characters";
         }

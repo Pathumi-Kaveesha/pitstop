@@ -178,6 +178,9 @@ function testValidateSectionsChecksTitlesAndCount() {
     map<json> ok = {"type": "text", "paragraphs": ["a"]};
     test:assertEquals(validateSections([{title: "Intro", block: ok}]), ());
     test:assertTrue(validateSections([{title: " ", block: ok}]) is string, "blank title");
+    test:assertEquals(validateSections([{id: 4, title: "A", block: ok}, {title: "B", block: ok}]), ());
+    test:assertTrue(validateSections([{id: 4, title: "A", block: ok}, {id: 4, title: "B", block: ok}]) is string,
+            "the same section twice");
     test:assertTrue(validateSections([{title: "x".padStart(101, "x"), block: ok}]) is string, "long title");
     SectionInput[] many = [];
     foreach int i in 0 ..< MAX_STAGE_SECTIONS + 1 {

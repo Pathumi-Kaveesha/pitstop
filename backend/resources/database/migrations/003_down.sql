@@ -9,6 +9,7 @@
 -- "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
+-- under the License.
 --
 -- Rollback for 003_journey_sections.sql: removes the written sections of every stage.
 -- Nothing else is touched.

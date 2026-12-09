@@ -309,6 +309,62 @@ isolated function getJourneySectionsQuery(int productId) returns sql:Parameteriz
 isolated function clearStageSectionsQuery(int stageId) returns sql:ParameterizedQuery =>
     `DELETE FROM journey_section WHERE stage_id = ${stageId}`;
 
+# Query to list the IDs of a stage's written sections.
+#
+# + stageId - Stage ID
+# + return - Query
+isolated function stageSectionIdsQuery(int stageId) returns sql:ParameterizedQuery =>
+    `SELECT section_id FROM journey_section WHERE stage_id = ${stageId} FOR UPDATE`;
+
+# Query to remove one written section of a stage.
+#
+# + stageId - Stage ID
+# + sectionId - Section ID
+# + return - Query
+isolated function removeJourneySectionQuery(int stageId, int sectionId) returns sql:ParameterizedQuery =>
+    `DELETE FROM journey_section WHERE stage_id = ${stageId} AND section_id = ${sectionId}`;
+
+# Query to change a written section in place, keeping who wrote it and when.
+#
+# + stageId - Stage ID
+# + sectionId - Section ID
+# + position - Position within the stage
+# + title - Section title
+# + block - The block as JSON text
+# + email - Who changed it
+# + return - Query
+isolated function updateJourneySectionQuery(int stageId, int sectionId, int position, string title, string block,
+        string email) returns sql:ParameterizedQuery => `
+    UPDATE journey_section
+    SET section_order = ${position}, title = ${title}, block = ${block}, updated_by = ${email}
+    WHERE stage_id = ${stageId} AND section_id = ${sectionId}`;
+
+# Query to list the content IDs in a stage's materials.
+#
+# + stageId - Stage ID
+# + return - Query
+isolated function stageItemContentIdsQuery(int stageId) returns sql:ParameterizedQuery =>
+    `SELECT content_id FROM journey_stage_item WHERE stage_id = ${stageId} FOR UPDATE`;
+
+# Query to remove one item from a stage.
+#
+# + stageId - Stage ID
+# + contentId - Content ID
+# + return - Query
+isolated function removeStageItemQuery(int stageId, int contentId) returns sql:ParameterizedQuery =>
+    `DELETE FROM journey_stage_item WHERE stage_id = ${stageId} AND content_id = ${contentId}`;
+
+# Query to change an item's place and note in a stage, keeping who added it and when.
+#
+# + stageId - Stage ID
+# + position - Position within the stage
+# + item - The item
+# + return - Query
+isolated function updateStageItemQuery(int stageId, int position, types:StageItemInput item)
+        returns sql:ParameterizedQuery => `
+    UPDATE journey_stage_item SET item_order = ${position}, note = ${item.note}, is_slide = ${item.isSlide}
+    WHERE stage_id = ${stageId} AND content_id = ${item.contentId}`;
+
 # Query to add a written section to a stage.
 #
 # + stageId - Stage ID

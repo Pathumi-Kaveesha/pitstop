@@ -358,6 +358,7 @@ paths:
       summary: Replace a stage's written sections, in order (Sales Admin)
       description: |
         The journey page saves a stage's whole list of sections at once. At most 30 sections.
+        Sections that already exist are sent with their `id` and are changed in place.
         Each block is checked before anything is saved; one bad block refuses the whole list.
       operationId: setStageSections
       requestBody:
@@ -381,6 +382,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/ServerError" }
 
 components:
@@ -623,6 +625,12 @@ components:
       type: object
       required: [title, block]
       properties:
+        id:
+          type: integer
+          description: |
+            The section's id when it already exists. It is then changed in place, keeping its id and who wrote it and when.
+            Left out for a new section. A section missing from the list is removed. An id the stage no longer has
+            (removed by someone else) is refused with 409.
         title: { type: string, maxLength: 100 }
         block: { $ref: "#/components/schemas/Block" }
 

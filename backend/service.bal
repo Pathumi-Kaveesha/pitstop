@@ -4954,7 +4954,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - The stage as saved, or an error response
     resource function put products/[string code]/journey/stages/[string stageKey]/sections(
             types:SectionsPayload payload, http:RequestContext ctx)
-            returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:InternalServerError {
+            returns types:Stage|http:BadRequest|http:Forbidden|http:NotFound|http:Conflict|http:InternalServerError {
         http:Forbidden|http:InternalServerError? denied = authorization:checkAdminAccess(ctx);
         if denied is http:Forbidden {
             return denied;
@@ -4976,6 +4976,9 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         types:Stage|error? stage = database:setStageSections(code, stageKey, payload.sections, email);
+        if stage is database:SectionGoneError {
+            return <http:Conflict>{body: {message: stage.message()}};
+        }
         if stage is error {
             string customError = "Error while saving the stage's sections";
             log:printError(customError, stage, code = code, stageKey = stageKey);

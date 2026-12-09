@@ -270,11 +270,25 @@ isolated function replaceStageItems(int stageId, types:StageItemInput[] items, s
             return error InvalidStageItemError(string `Item ${item.contentId} is not in the Library`);
         }
     }
-    _ = check dbClient->execute(clearStageItemsQuery(stageId));
+    // Items that stay keep their row, so who added them and when is not rewritten by every save.
+    stream<record {|int content_id;|}, error?> current = dbClient->query(stageItemContentIdsQuery(stageId));
+    int[] existing = check from record {|int content_id;|} row in current
+        select row.content_id;
+    int[] wanted = from types:StageItemInput item in items
+        select item.contentId;
+    foreach int contentId in existing {
+        if wanted.indexOf(contentId) is () {
+            _ = check dbClient->execute(removeStageItemQuery(stageId, contentId));
+        }
+    }
     int position = 0;
     foreach types:StageItemInput item in items {
         position += 1;
-        _ = check dbClient->execute(addStageItemQuery(stageId, position, item, email));
+        if existing.indexOf(item.contentId) is () {
+            _ = check dbClient->execute(addStageItemQuery(stageId, position, item, email));
+        } else {
+            _ = check dbClient->execute(updateStageItemQuery(stageId, position, item));
+        }
     }
 }
 
@@ -324,6 +338,11 @@ type ProductValues record {|
     string status;
 |};
 
+# MySQL's error code for a duplicate key.
+const int MYSQL_DUPLICATE_KEY = 1062;
+# MySQL's error code for a deadlock that ended one of two requests.
+const int MYSQL_DEADLOCK = 1213;
+
 # Raised when a product code is taken, even by a product that was removed.
 public type ProductCodeTakenError distinct error;
 
@@ -336,6 +355,19 @@ public type InvalidOrderError distinct error;
 # + email - Who created it
 # + return - The product, or an error. ProductCodeTakenError means the code is used.
 public isolated function createProduct(types:ProductCreate product, string email) returns types:Product|error {
+    error? failure = insertProduct(product, email);
+    if failure is error && isDeadlock(failure) {
+        // MySQL ended one of two admins' simultaneous creates: the code may be free, so try once more.
+        failure = insertProduct(product, email);
+    }
+    if failure is error {
+        return failure;
+    }
+    types:Product? created = check getProductByCode(product.code, false);
+    return created ?: error("The product was not found after it was created");
+}
+
+isolated function insertProduct(types:ProductCreate product, string email) returns error? {
     transaction {
         error? failure = addProduct(product, email);
         if failure is error {
@@ -345,9 +377,10 @@ public isolated function createProduct(types:ProductCreate product, string email
             check commit;
         }
     }
-    types:Product? created = check getProductByCode(product.code, false);
-    return created ?: error("The product was not found after it was created");
 }
+
+isolated function isDeadlock(error failure) returns boolean =>
+    failure is sql:DatabaseError && failure.detail().errorCode == MYSQL_DEADLOCK;
 
 isolated function addProduct(types:ProductCreate product, string email) returns error? {
     stream<record {|int product_id;|}, error?> taken = dbClient->query(productCodeExistsQuery(product.code));
@@ -356,7 +389,12 @@ isolated function addProduct(types:ProductCreate product, string email) returns 
     if row !is () {
         return error ProductCodeTakenError("That code is already used");
     }
-    sql:ExecutionResult added = check dbClient->execute(addProductQuery(product, email));
+    sql:ExecutionResult|error inserted = dbClient->execute(addProductQuery(product, email));
+    if inserted is sql:DatabaseError && inserted.detail().errorCode == MYSQL_DUPLICATE_KEY {
+        // Two admins chose the same code at once: the unique key refused the second.
+        return error ProductCodeTakenError("That code is already used");
+    }
+    sql:ExecutionResult added = check inserted;
     int|string? productId = added.lastInsertId;
     if productId !is int {
         return error("No product ID after the insert");
@@ -482,12 +520,45 @@ public isolated function setStageSections(string code, string stageKey, types:Se
     return saved;
 }
 
+# Raised when a save names a section the stage no longer has, because someone else removed it.
+public type SectionGoneError distinct error;
+
+# Make a stage's sections the list given. A section that already exists is changed in place, so its ID and who wrote
+# it and when stay; one without an ID is added; one left out of the list is removed.
+#
+# + stageId - Stage ID
+# + sections - Sections, in order
+# + email - Who made the change
+# + return - A SectionGoneError if a section named in the list is no longer in the stage, or another error
 isolated function replaceStageSections(int stageId, types:SectionInput[] sections, string email) returns error? {
-    _ = check dbClient->execute(clearStageSectionsQuery(stageId));
+    stream<record {|int section_id;|}, error?> current = dbClient->query(stageSectionIdsQuery(stageId));
+    int[] existing = check from record {|int section_id;|} row in current
+        select row.section_id;
+    int[] kept = [];
+    foreach types:SectionInput section in sections {
+        int? id = section?.id;
+        if id is int {
+            if existing.indexOf(id) is () {
+                return error SectionGoneError("A section in this list was removed by someone else");
+            }
+            kept.push(id);
+        }
+    }
+    foreach int sectionId in existing {
+        if kept.indexOf(sectionId) is () {
+            _ = check dbClient->execute(removeJourneySectionQuery(stageId, sectionId));
+        }
+    }
     int position = 0;
     foreach types:SectionInput section in sections {
         position += 1;
-        _ = check dbClient->execute(addJourneySectionQuery(stageId, position, section.title, section.block.toJsonString(), email));
+        string block = section.block.toJsonString();
+        int? id = section?.id;
+        if id is int {
+            _ = check dbClient->execute(updateJourneySectionQuery(stageId, id, position, section.title, block, email));
+        } else {
+            _ = check dbClient->execute(addJourneySectionQuery(stageId, position, section.title, block, email));
+        }
     }
 }
 

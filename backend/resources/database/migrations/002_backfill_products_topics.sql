@@ -23,6 +23,8 @@
 -- But an empty column can't tell "never set" from "cleared on purpose": once Enablement
 -- starts setting products in the content editor, don't run it again, or items they
 -- cleared on purpose get their product or topic back.
+-- The same goes for step 2: it gives the template's stages to every live product without stages, so a
+-- product whose stages an admin removed on purpose would get the ten template stages back.
 --
 -- Before running, fill in steps 1 and 3 (they are commented out, so running the file
 -- as it stands does nothing but create the empty mapping table and print the report).
