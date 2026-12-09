@@ -46,7 +46,6 @@ const HOME_LAYOUT_VERSION = 1;
 final string[] & readonly HOME_SECTION_IDS = ["quick", "today", "feed", "spotlight"];
 final string[] & readonly HOME_CARD_TYPES = ["featured", "material", "recent", "mustReads", "journey"];
 final string[] & readonly HOME_CARD_SIZES = ["small", "wide", "tall"];
-final string[] & readonly HOME_CARD_SCENES = ["sunset", "formation", "radar", "deck", "hud", "climb", "launch", "break"];
 const int MAX_HOME_CARDS = 20;
 const int MAX_HOME_QUICK_EXTRA = 4;
 const int MAX_HOME_PATH_LENGTH = 300;
