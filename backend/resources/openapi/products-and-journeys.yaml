@@ -193,6 +193,38 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/ServerError" }
 
+  /products/{code}/contents:
+    parameters:
+      - $ref: "#/components/parameters/ProductCode"
+    get:
+      tags: [Products]
+      summary: A page of a product's Library items
+      description: |
+        Everything in the Library that belongs to the product (its `content.product_id`), newest
+        first. Deleted items are always left out; hidden ones are left out for everyone except
+        Sales Admins. A draft product's content is returned only to Sales Admins (404 for
+        everyone else).
+      operationId: listProductContents
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: The page, and how many items the product has in all
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/LibraryItem" }
+                  total: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
   /products/{code}/journey/stages:
     parameters:
       - $ref: "#/components/parameters/ProductCode"

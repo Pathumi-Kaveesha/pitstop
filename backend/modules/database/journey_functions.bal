@@ -622,3 +622,39 @@ isolated function saveStageOrder(int productId, string[] keys) returns error? {
         _ = check dbClient->execute(setStageOrderQuery(productId, key, position));
     }
 }
+
+# One page of a product's Library items.
+#
+# + code - Product code
+# + isUser - Whether the caller is not a Sales Admin (a draft product is treated as missing)
+# + 'limit - Items on a page
+# + offset - Items to skip
+# + return - The page, () if there is no product the caller may see, or an error
+public isolated function getProductContents(string code, boolean isUser, int 'limit, int offset)
+        returns types:ProductContents|error? {
+    types:Product? product = check getProductByCode(code, isUser);
+    if product is () {
+        return;
+    }
+    stream<types:ContentRow, error?> rows = dbClient->query(getProductContentsQuery(product.id, isUser, 'limit, offset));
+    types:LibraryItem[] items = check from types:ContentRow row in rows
+        select {
+            contentId: row.contentId,
+            name: row.name ?: "",
+            contentType: row.contentType,
+            contentSubtype: row.contentSubtype,
+            contentLink: row.contentLink ?: "",
+            thumbnail: row.thumbnail,
+            note: row.note,
+            tags: types:splitTags(row.tags),
+            productCode: row.productCode,
+            topicCode: row.topicCode,
+            likesCount: row.likesCount,
+            commentCount: row.commentCount,
+            createdOn: row.createdOn,
+            updatedOn: row.updatedOn,
+            lastVerifiedOn: row.lastVerifiedOn
+        };
+    int total = check dbClient->queryRow(countProductContentsQuery(product.id, isUser));
+    return {items, total};
+}

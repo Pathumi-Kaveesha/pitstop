@@ -737,3 +737,48 @@ public isolated function validateStageCreate(StageCreate stage) returns string? 
     }
     return;
 }
+
+# One page of a product's Library items.
+public type ProductContents record {|
+    # The items on this page
+    LibraryItem[] items;
+    # How many items the product has in all
+    int total;
+|};
+
+# The most items one page of a product's content may hold.
+public const int MAX_PRODUCT_CONTENTS_PAGE = 100;
+
+# A Library item as read from the database for a product's content list.
+public type ContentRow record {|
+    # Content ID
+    int contentId;
+    # Item name
+    string? name;
+    # Content type
+    string contentType;
+    # Content subtype
+    string? contentSubtype;
+    # Link to the item
+    string? contentLink;
+    # Thumbnail image URL
+    string? thumbnail;
+    # Note shown with the item
+    string? note;
+    # Tags, comma separated
+    string? tags;
+    # Code of the product page it appears on
+    string? productCode;
+    # Code of the topic page it appears on
+    string? topicCode;
+    # Number of likes
+    int likesCount;
+    # Number of comments
+    int commentCount;
+    # When it was added
+    string createdOn;
+    # When it was last changed
+    string? updatedOn;
+    # When it was last marked reviewed
+    string? lastVerifiedOn;
+|};

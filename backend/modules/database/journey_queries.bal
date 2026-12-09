@@ -364,3 +364,58 @@ isolated function deleteStageQuery(int productId, string stageKey) returns sql:P
 # + return - Update query
 isolated function setStageOrderQuery(int productId, string stageKey, int position) returns sql:ParameterizedQuery =>
     `UPDATE journey_stage SET stage_order = ${position} WHERE product_id = ${productId} AND stage_key = ${stageKey}`;
+
+# Query to list the Library items of a product, newest first, with their Library details.
+# Deleted items are left out, and so are hidden ones unless the caller is a Sales Admin.
+#
+# + productId - Product ID
+# + isUser - Whether the caller is not a Sales Admin
+# + 'limit - Items on a page
+# + offset - Items to skip
+# + return - Item query
+isolated function getProductContentsQuery(int productId, boolean isUser, int 'limit, int offset)
+        returns sql:ParameterizedQuery => `
+    SELECT
+        c.content_id AS contentId,
+        c.description AS name,
+        c.content_type AS contentType,
+        c.content_sub_type AS contentSubtype,
+        c.content_link AS contentLink,
+        c.thumbnail,
+        c.note,
+        c.tags,
+        p.code AS productCode,
+        t.code AS topicCode,
+        (
+            SELECT COUNT(*)
+            FROM content_like cl
+            WHERE cl.content_id = c.content_id AND cl.status = true
+        ) AS likesCount,
+        (
+            SELECT COUNT(*)
+            FROM comment cmt
+            WHERE cmt.content_id = c.content_id AND cmt.is_deleted = false
+        ) AS commentCount,
+        c.created_on AS createdOn,
+        c.updated_on AS updatedOn,
+        c.last_verified_on AS lastVerifiedOn
+    FROM content c
+    JOIN product p ON p.product_id = c.product_id AND p.is_deleted = false
+    LEFT JOIN topic t ON t.topic_id = c.topic_id AND t.is_deleted = false
+    WHERE c.product_id = ${productId}
+        AND c.is_deleted = false
+        AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
+    ORDER BY c.created_on DESC, c.content_id DESC
+    LIMIT ${'limit} OFFSET ${offset}`;
+
+# Query to count the Library items of a product that the caller may see.
+#
+# + productId - Product ID
+# + isUser - Whether the caller is not a Sales Admin
+# + return - Count query
+isolated function countProductContentsQuery(int productId, boolean isUser) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*)
+    FROM content c
+    WHERE c.product_id = ${productId}
+        AND c.is_deleted = false
+        AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)`;
