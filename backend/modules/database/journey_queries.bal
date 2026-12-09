@@ -469,7 +469,7 @@ isolated function getProductContentsQuery(int productId, boolean isUser, int 'li
     WHERE c.product_id = ${productId}
         AND COALESCE(c.is_deleted, 0) = 0
         AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
-    ORDER BY c.created_on DESC, c.content_id DESC
+    ORDER BY COALESCE(c.created_on, c.updated_on, TIMESTAMP('1970-01-01')) DESC, c.content_id DESC
     LIMIT ${'limit} OFFSET ${offset}`;
 
 # Query to count the Library items of a product that the caller may see.

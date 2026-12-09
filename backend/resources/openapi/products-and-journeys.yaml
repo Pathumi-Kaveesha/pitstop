@@ -502,10 +502,10 @@ components:
       properties:
         code: { $ref: "#/components/schemas/Code" }
         name: { type: string, maxLength: 100 }
-        shortName: { type: string, maxLength: 30 }
-        description: { type: string, maxLength: 2000 }
+        shortName: { type: string, maxLength: 30, nullable: true }
+        description: { type: string, maxLength: 2000, nullable: true }
         scene: { $ref: "#/components/schemas/Scene" }
-        accent: { type: string, maxLength: 20 }
+        accent: { type: string, maxLength: 20, nullable: true }
         status: { $ref: "#/components/schemas/Status" }
 
     ProductUpdate:
