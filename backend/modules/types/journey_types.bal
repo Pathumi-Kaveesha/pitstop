@@ -560,6 +560,12 @@ isolated function isText(json v) returns boolean => v is string;
 
 isolated function isLabel(json v, int max) returns boolean => v is string && v.trim().length() > 0 && v.length() <= max;
 
+# Whether an optional text field is either left out or text. A present `null` is not left out.
+isolated function optionalText(map<json> m, string name) returns boolean => !m.hasKey(name) || m[name] is string;
+
+# Whether an optional list of texts is either left out or a list of texts.
+isolated function optionalTextList(map<json> m, string name) returns boolean => !m.hasKey(name) || isTextList(m[name]);
+
 isolated function isTextList(json v) returns boolean {
     if v !is json[] || v.length() > MAX_BLOCK_ENTRIES {
         return false;
@@ -598,15 +604,16 @@ public isolated function validateBlock(map<json> block) returns string? {
     boolean ok = false;
     match kind {
         "text" => {
-            ok = isTextList(block["paragraphs"]) && (!block.hasKey("bullets") || isTextList(block["bullets"]));
+            ok = optionalText(block, "heading") && isTextList(block["paragraphs"]) && optionalTextList(block, "bullets");
         }
         "cards" => {
             json mode = block["mode"];
             ok = (mode == "static" || mode == "flip" || mode == "filter")
-                && isEntries(block["cards"], c => isLabel(c["title"], 200) && isText(c["body"]));
+                && isEntries(block["cards"], c => isLabel(c["title"], 200) && isText(c["body"]) && optionalText(c, "tag")
+                    && optionalText(c, "stat") && optionalText(c, "back"));
         }
         "tabs" => {
-            ok = isEntries(block["tabs"], t => isLabel(t["label"], 60) && isTextList(t["paragraphs"]));
+            ok = isEntries(block["tabs"], t => isLabel(t["label"], 60) && isTextList(t["paragraphs"]) && optionalTextList(t, "bullets"));
         }
         "steps" => {
             json mode = block["mode"];

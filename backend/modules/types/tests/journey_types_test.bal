@@ -157,7 +157,14 @@ function testValidateBlockRefusesIncompleteBlocks() {
         {"type": "table", "columns": ["a"], "rows": [[1]]},
         {"type": "callout", "kind": "warning", "text": "x"},
         {"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x", "y"], "answer": 2, "why": "w"}]},
-        {"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x"], "answer": 0, "why": "w"}]}
+        {"type": "quiz", "passMark": 1, "questions": [{"q": "q", "options": ["x"], "answer": 0, "why": "w"}]},
+        {"type": "text", "heading": {"x": 1}, "paragraphs": ["a"]},
+        {"type": "text", "heading": null, "paragraphs": ["a"]},
+        {"type": "cards", "mode": "filter", "cards": [{"title": "t", "body": "b", "tag": {"x": 1}}]},
+        {"type": "cards", "mode": "flip", "cards": [{"title": "t", "body": "b", "stat": 3}]},
+        {"type": "cards", "mode": "flip", "cards": [{"title": "t", "body": "b", "back": []}]},
+        {"type": "tabs", "tabs": [{"label": "l", "paragraphs": ["p"], "bullets": "x"}]},
+        {"type": "tabs", "tabs": [{"label": "l", "paragraphs": ["p"], "bullets": [{}]}]}
     ];
     foreach map<json> block in blocks {
         test:assertTrue(validateBlock(block) is string, block.toJsonString());
