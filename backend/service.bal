@@ -1714,7 +1714,7 @@ service http:InterceptableService / on new http:Listener(9090) {
 
         string? thumbnail = updateRoutePayload.thumbnail;
         thumbnail = thumbnail == "" ? () : thumbnail;
-        if thumbnail is string && !constants:URL.isFullMatch(thumbnail) {
+        if thumbnail is string && !constants:PAGE_PICTURE.isFullMatch(thumbnail) {
             log:printError(constants:INVALID_URL_ERROR, thumbnail = thumbnail);
             return http:BAD_REQUEST;
         }
