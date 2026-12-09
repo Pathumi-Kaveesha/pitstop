@@ -111,21 +111,23 @@ function Home() {
         
         if (!isMounted) return; // Exit if component unmounted
         
-        if (pagePayload.pageData.thumbnail) {
+        // A "scene:" picture is drawn by One WSO2 only; here the page shows its usual video.
+        const heroPicture = pagePayload.pageData.thumbnail?.startsWith("scene:") ? "" : pagePayload.pageData.thumbnail;
+        if (heroPicture) {
           imageLoader = new Image();
           imageLoader.onload = () => {
             if (isMounted) {
-              setMediaSource({ type: 'img', src: pagePayload.pageData.thumbnail });
+              setMediaSource({ type: 'img', src: heroPicture });
               setHeroReady(true);
             }
           };
           imageLoader.onerror = () => {
             if (isMounted) {
-              setMediaSource({ type: 'img', src: pagePayload.pageData.thumbnail });
+              setMediaSource({ type: 'img', src: heroPicture });
               setHeroReady(true);
             }
           };
-          imageLoader.src = pagePayload.pageData.thumbnail;
+          imageLoader.src = heroPicture;
         } else {
           if (isMounted) {
             setMediaSource({ type: 'video', src: raceVideo });
