@@ -382,7 +382,11 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          description: A section in the list has an id this stage does not have, because someone else removed it. Nothing was saved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500": { $ref: "#/components/responses/ServerError" }
 
 components:
@@ -429,7 +433,9 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     ServerError:
-      description: Something failed on the server
+      description: |
+        Something failed on the server. The body is the `Error` object, except when the caller's roles could not be
+        read: the shared access check then answers with a plain-text message.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -592,6 +598,7 @@ components:
         key: { $ref: "#/components/schemas/Code" }
         number: { type: string, maxLength: 10 }
         title: { type: string, maxLength: 100 }
+        question: { type: string, maxLength: 300, nullable: true }
         internalOnly: { type: boolean, default: false }
 
     StageUpdate:

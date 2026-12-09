@@ -1,6 +1,6 @@
 # Database migrations
 
-`../database-pitstop.sql` builds the database as it was before this folder existed. Every change since is a numbered file here, applied once, in order.
+`../database-pitstop.sql` builds the database as it was before this folder existed. Every change since is a numbered file here, applied once, in order. `002` is the exception: it needs Sales Enablement's page mapping and is run separately, when that is agreed. `003` needs only the tables from `001`, so the rollout is `001`, then `003`, with `002` later.
 
 | File | What it does |
 |---|---|

@@ -118,14 +118,14 @@ isolated function getJourneyItemsQuery(int productId, boolean isUser) returns sq
         si.is_slide AS isSlide,
         c.content_id AS contentId,
         c.description AS name,
-        c.content_type AS contentType,
+        COALESCE(c.content_type, '') AS contentType,
         c.content_sub_type AS contentSubtype,
         c.content_link AS contentLink,
         c.thumbnail,
         c.note,
         c.tags,
         p.code AS productCode,
-        t.code AS topicCode,
+        CASE WHEN ${isUser} AND t.status <> 'PUBLISHED' THEN NULL ELSE t.code END AS topicCode,
         (
             SELECT COUNT(*)
             FROM content_like cl
@@ -136,7 +136,7 @@ isolated function getJourneyItemsQuery(int productId, boolean isUser) returns sq
             FROM comment cmt
             WHERE cmt.content_id = c.content_id AND cmt.is_deleted = false
         ) AS commentCount,
-        c.created_on AS createdOn,
+        COALESCE(c.created_on, c.updated_on, TIMESTAMP('1970-01-01')) AS createdOn,
         c.updated_on AS updatedOn,
         c.last_verified_on AS lastVerifiedOn
     FROM journey_stage_item si
@@ -145,8 +145,9 @@ isolated function getJourneyItemsQuery(int productId, boolean isUser) returns sq
     LEFT JOIN product p ON p.product_id = c.product_id AND p.is_deleted = false
     LEFT JOIN topic t ON t.topic_id = c.topic_id AND t.is_deleted = false
     WHERE s.product_id = ${productId}
-        AND c.is_deleted = false
+        AND COALESCE(c.is_deleted, 0) = 0
         AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
+        AND (NOT ${isUser} OR p.product_id IS NULL OR p.status = 'PUBLISHED')
     ORDER BY s.stage_order, si.item_order, si.stage_item_id`;
 
 # Query to find a stage of a live product, whatever the product's status.
@@ -270,7 +271,14 @@ isolated function deleteProductQuery(int productId, string email) returns sql:Pa
 # + productId - Product ID
 # + return - Update query
 isolated function clearContentProductQuery(int productId) returns sql:ParameterizedQuery =>
-    `UPDATE content SET product_id = NULL WHERE product_id = ${productId}`;
+    `UPDATE content SET product_id = NULL, updated_on = updated_on WHERE product_id = ${productId}`;
+
+# Query to count a live Library item, holding a shared lock on it so it cannot be deleted before the transaction ends.
+#
+# + contentId - Content ID
+# + return - Query
+isolated function liveContentLockedQuery(int contentId) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM content WHERE content_id = ${contentId} AND COALESCE(is_deleted, 0) = 0 FOR SHARE`;
 
 # Query to list live product codes in display order.
 #
@@ -434,14 +442,14 @@ isolated function getProductContentsQuery(int productId, boolean isUser, int 'li
     SELECT
         c.content_id AS contentId,
         c.description AS name,
-        c.content_type AS contentType,
+        COALESCE(c.content_type, '') AS contentType,
         c.content_sub_type AS contentSubtype,
         c.content_link AS contentLink,
         c.thumbnail,
         c.note,
         c.tags,
         p.code AS productCode,
-        t.code AS topicCode,
+        CASE WHEN ${isUser} AND t.status <> 'PUBLISHED' THEN NULL ELSE t.code END AS topicCode,
         (
             SELECT COUNT(*)
             FROM content_like cl
@@ -452,14 +460,14 @@ isolated function getProductContentsQuery(int productId, boolean isUser, int 'li
             FROM comment cmt
             WHERE cmt.content_id = c.content_id AND cmt.is_deleted = false
         ) AS commentCount,
-        c.created_on AS createdOn,
+        COALESCE(c.created_on, c.updated_on, TIMESTAMP('1970-01-01')) AS createdOn,
         c.updated_on AS updatedOn,
         c.last_verified_on AS lastVerifiedOn
     FROM content c
     JOIN product p ON p.product_id = c.product_id AND p.is_deleted = false
     LEFT JOIN topic t ON t.topic_id = c.topic_id AND t.is_deleted = false
     WHERE c.product_id = ${productId}
-        AND c.is_deleted = false
+        AND COALESCE(c.is_deleted, 0) = 0
         AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
     ORDER BY c.created_on DESC, c.content_id DESC
     LIMIT ${'limit} OFFSET ${offset}`;
@@ -473,5 +481,5 @@ isolated function countProductContentsQuery(int productId, boolean isUser) retur
     SELECT COUNT(*)
     FROM content c
     WHERE c.product_id = ${productId}
-        AND c.is_deleted = false
+        AND COALESCE(c.is_deleted, 0) = 0
         AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)`;

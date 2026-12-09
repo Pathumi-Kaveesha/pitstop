@@ -146,8 +146,8 @@ type StageValues record {|
     string? question;
     # Summary
     string? summary;
-    # Guidance as JSON text
-    string details;
+    # Guidance as JSON text, left as stored unless the request sends new guidance
+    string? details;
     # Shown with an Internal only badge
     boolean internalOnly;
     # Who keeps this stage up to date
@@ -186,13 +186,21 @@ public type InvalidStageItemError distinct error;
 # + return - The stage as saved, () if there is no such stage, or an error
 public isolated function updateStage(string code, string stageKey, types:StageUpdate update, string email)
         returns types:Stage|error? {
-    boolean found = false;
+    types:Stage? saved = ();
     transaction {
         error? failure = ();
         StoredStage|error? stored = lockStage(code, stageKey);
         if stored is StoredStage {
-            found = true;
             failure = saveStageUpdate(stored, update, email);
+            if failure is () {
+                // Read inside the transaction, so the answer is what this request saved and not a later change.
+                types:Stage|error? reread = getStage(code, stageKey);
+                if reread is error {
+                    failure = reread;
+                } else {
+                    saved = reread;
+                }
+            }
         } else if stored is error {
             failure = stored;
         }
@@ -203,7 +211,7 @@ public isolated function updateStage(string code, string stageKey, types:StageUp
             check commit;
         }
     }
-    return found ? check getStage(code, stageKey) : ();
+    return saved;
 }
 
 # Merge a change into a locked stage and save it.
@@ -213,15 +221,13 @@ public isolated function updateStage(string code, string stageKey, types:StageUp
 # + email - Who made the change
 # + return - An error if it could not be saved
 isolated function saveStageUpdate(StoredStage stored, types:StageUpdate update, string email) returns error? {
-    json storedDetails = types:parseStageDetails(stored.details);
-    map<json> currentDetails = storedDetails is map<json> ? storedDetails : {};
-    map<json> details = update?.details ?: currentDetails;
+    map<json>? sent = update?.details;
     StageValues merged = {
         number: update?.number ?: stored.displayNumber,
         title: update?.title ?: stored.title,
         question: update.hasKey("question") ? update?.question : stored.question,
         summary: update.hasKey("summary") ? update?.summary : stored.summary,
-        details: details.toJsonString(),
+        details: sent is map<json> ? sent.toJsonString() : stored.details,
         internalOnly: update?.internalOnly ?: stored.internalOnly,
         ownerEmail: update.hasKey("ownerEmail") ? update?.ownerEmail : stored.ownerEmail
     };
@@ -238,13 +244,20 @@ isolated function saveStageUpdate(StoredStage stored, types:StageUpdate update, 
 # InvalidStageItemError means an item is not a live Library item.
 public isolated function setStageItems(string code, string stageKey, types:StageItemInput[] items, string email)
         returns types:Stage|error? {
-    boolean found = false;
+    types:Stage? saved = ();
     transaction {
         error? failure = ();
         StoredStage|error? stored = lockStage(code, stageKey);
         if stored is StoredStage {
-            found = true;
             failure = replaceStageItems(stored.stageId, items, email);
+            if failure is () {
+                types:Stage|error? reread = getStage(code, stageKey);
+                if reread is error {
+                    failure = reread;
+                } else {
+                    saved = reread;
+                }
+            }
         } else if stored is error {
             failure = stored;
         }
@@ -255,7 +268,17 @@ public isolated function setStageItems(string code, string stageKey, types:Stage
             check commit;
         }
     }
-    return found ? check getStage(code, stageKey) : ();
+    return saved;
+}
+
+# Whether a Library item is live, holding a shared lock on it until the transaction ends so a delete cannot slip in
+# between this check and the placement.
+#
+# + contentId - Content ID
+# + return - True if the item is live, or an error
+isolated function isLiveContentLocked(int contentId) returns boolean|error {
+    int live = check dbClient->queryRow(liveContentLockedQuery(contentId));
+    return live > 0;
 }
 
 # Check every item is a live Library item, then replace the stage's items.
@@ -266,7 +289,7 @@ public isolated function setStageItems(string code, string stageKey, types:Stage
 # + return - An InvalidStageItemError if an item isn't live, or another error
 isolated function replaceStageItems(int stageId, types:StageItemInput[] items, string email) returns error? {
     foreach types:StageItemInput item in items {
-        if !check isLiveContent(item.contentId) {
+        if !check isLiveContentLocked(item.contentId) {
             return error InvalidStageItemError(string `Item ${item.contentId} is not in the Library`);
         }
     }
@@ -355,21 +378,27 @@ public type InvalidOrderError distinct error;
 # + email - Who created it
 # + return - The product, or an error. ProductCodeTakenError means the code is used.
 public isolated function createProduct(types:ProductCreate product, string email) returns types:Product|error {
-    error? failure = insertProduct(product, email);
-    if failure is error && isDeadlock(failure) {
+    types:Product|error created = insertProduct(product, email);
+    if created is error && isDeadlock(created) {
         // MySQL ended one of two admins' simultaneous creates: the code may be free, so try once more.
-        failure = insertProduct(product, email);
+        created = insertProduct(product, email);
     }
-    if failure is error {
-        return failure;
-    }
-    types:Product? created = check getProductByCode(product.code, false);
-    return created ?: error("The product was not found after it was created");
+    return created;
 }
 
-isolated function insertProduct(types:ProductCreate product, string email) returns error? {
+isolated function insertProduct(types:ProductCreate product, string email) returns types:Product|error {
+    types:Product? created = ();
     transaction {
         error? failure = addProduct(product, email);
+        if failure is () {
+            // Read inside the transaction: if this fails, nothing is saved and a retry can still create it.
+            types:Product|error? reread = getProductByCode(product.code, false);
+            if reread is error {
+                failure = reread;
+            } else {
+                created = reread;
+            }
+        }
         if failure is error {
             rollback;
             return failure;
@@ -377,6 +406,7 @@ isolated function insertProduct(types:ProductCreate product, string email) retur
             check commit;
         }
     }
+    return created ?: error("The product was not found after it was created");
 }
 
 isolated function isDeadlock(error failure) returns boolean =>
@@ -410,20 +440,47 @@ isolated function addProduct(types:ProductCreate product, string email) returns 
 # + return - The product as saved, () if there is none, or an error
 public isolated function updateProduct(string code, types:ProductUpdate update, string email)
         returns types:Product|error? {
-    types:Product? stored = check getProductByCode(code, false);
-    if stored is () {
-        return;
+    types:Product? saved = ();
+    transaction {
+        error? failure = ();
+        // Lock the product first, so a change made by someone else meanwhile is merged with, not overwritten.
+        int|error? productId = lockProductId(code);
+        if productId is int {
+            types:Product|error? stored = getProductByCode(code, false);
+            if stored is types:Product {
+                ProductValues merged = {
+                    name: update?.name ?: stored.name,
+                    shortName: update.hasKey("shortName") ? update?.shortName : stored.shortName,
+                    description: update.hasKey("description") ? update?.description : stored.description,
+                    scene: update?.scene ?: stored.scene,
+                    accent: update.hasKey("accent") ? update?.accent : stored.accent,
+                    status: update?.status ?: stored.status
+                };
+                sql:ExecutionResult|error written = dbClient->execute(updateProductQuery(stored.id, merged, email));
+                if written is error {
+                    failure = written;
+                } else {
+                    types:Product|error? reread = getProductByCode(code, false);
+                    if reread is error {
+                        failure = reread;
+                    } else {
+                        saved = reread;
+                    }
+                }
+            } else if stored is error {
+                failure = stored;
+            }
+        } else if productId is error {
+            failure = productId;
+        }
+        if failure is error {
+            rollback;
+            return failure;
+        } else {
+            check commit;
+        }
     }
-    ProductValues merged = {
-        name: update?.name ?: stored.name,
-        shortName: update.hasKey("shortName") ? update?.shortName : stored.shortName,
-        description: update.hasKey("description") ? update?.description : stored.description,
-        scene: update?.scene ?: stored.scene,
-        accent: update.hasKey("accent") ? update?.accent : stored.accent,
-        status: update?.status ?: stored.status
-    };
-    _ = check dbClient->execute(updateProductQuery(stored.id, merged, email));
-    return getProductByCode(code, false);
+    return saved;
 }
 
 # Remove a product. Its Library items stay, without the product.
@@ -432,12 +489,17 @@ public isolated function updateProduct(string code, types:ProductUpdate update, 
 # + email - Who removed it
 # + return - True if it was removed, false if there is no such product, or an error
 public isolated function deleteProduct(string code, string email) returns boolean|error {
-    types:Product? stored = check getProductByCode(code, false);
-    if stored is () {
-        return false;
-    }
+    boolean removed = false;
     transaction {
-        error? failure = removeProduct(stored.id, email);
+        error? failure = ();
+        // The lock only finds a product that is still live, so a second delete changes nothing.
+        int|error? productId = lockProductId(code);
+        if productId is int {
+            removed = true;
+            failure = removeProduct(productId, email);
+        } else if productId is error {
+            failure = productId;
+        }
         if failure is error {
             rollback;
             return failure;
@@ -445,7 +507,7 @@ public isolated function deleteProduct(string code, string email) returns boolea
             check commit;
         }
     }
-    return true;
+    return removed;
 }
 
 isolated function removeProduct(int productId, string email) returns error? {
@@ -572,13 +634,20 @@ public type StageKeyTakenError distinct error;
 # + email - Who added it
 # + return - The stage, () if there is no such product, or an error. StageKeyTakenError means the key is used.
 public isolated function createStage(string code, types:StageCreate stage, string email) returns types:Stage|error? {
-    boolean found = false;
+    types:Stage? saved = ();
     transaction {
         error? failure = ();
         int|error? productId = lockProductId(code);
         if productId is int {
-            found = true;
             failure = addStage(productId, stage, email);
+            if failure is () {
+                types:Stage|error? reread = getStage(code, stage.'key);
+                if reread is error {
+                    failure = reread;
+                } else {
+                    saved = reread;
+                }
+            }
         } else if productId is error {
             failure = productId;
         }
@@ -589,7 +658,7 @@ public isolated function createStage(string code, types:StageCreate stage, strin
             check commit;
         }
     }
-    return found ? check getStage(code, stage.'key) : ();
+    return saved;
 }
 
 isolated function lockProductId(string code) returns int|error? {
@@ -707,7 +776,24 @@ public isolated function getProductContents(string code, boolean isUser, int 'li
     if product is () {
         return;
     }
-    stream<types:ContentRow, error?> rows = dbClient->query(getProductContentsQuery(product.id, isUser, 'limit, offset));
+    types:ProductContents page = {items: [], total: 0};
+    // One transaction, so the page and the count are read from the same snapshot.
+    transaction {
+        types:ProductContents|error read = readProductContents(product.id, isUser, 'limit, offset);
+        if read is error {
+            rollback;
+            return read;
+        } else {
+            page = read;
+            check commit;
+        }
+    }
+    return page;
+}
+
+isolated function readProductContents(int productId, boolean isUser, int 'limit, int offset)
+        returns types:ProductContents|error {
+    stream<types:ContentRow, error?> rows = dbClient->query(getProductContentsQuery(productId, isUser, 'limit, offset));
     types:LibraryItem[] items = check from types:ContentRow row in rows
         select {
             contentId: row.contentId,
@@ -726,6 +812,6 @@ public isolated function getProductContents(string code, boolean isUser, int 'li
             updatedOn: row.updatedOn,
             lastVerifiedOn: row.lastVerifiedOn
         };
-    int total = check dbClient->queryRow(countProductContentsQuery(product.id, isUser));
+    int total = check dbClient->queryRow(countProductContentsQuery(productId, isUser));
     return {items, total};
 }

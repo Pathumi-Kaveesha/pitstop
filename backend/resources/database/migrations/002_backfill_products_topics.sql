@@ -95,7 +95,8 @@ SET c.`product_id` = (
         JOIN `product` p ON p.`code` = a.`product_code`
         WHERE a.`route_id` = COALESCE(c.`route_id`, s.`route_id`)
         ORDER BY a.`distance`
-        LIMIT 1)
+        LIMIT 1),
+    c.`updated_on` = c.`updated_on`
 WHERE c.`product_id` IS NULL AND c.`is_deleted` = 0;
 
 UPDATE `content` c
@@ -106,14 +107,16 @@ SET c.`topic_id` = (
         JOIN `topic` tp ON tp.`code` = a.`topic_code`
         WHERE a.`route_id` = COALESCE(c.`route_id`, s.`route_id`)
         ORDER BY a.`distance`
-        LIMIT 1)
+        LIMIT 1),
+    c.`updated_on` = c.`updated_on`
 WHERE c.`topic_id` IS NULL AND c.`is_deleted` = 0;
 
 DROP TABLE `migration_page_area`;
 
 -- Step 6. Report: how many live items each product and topic now has, and how many have
--- neither (they still appear in search and on their legacy pages; Enablement can set
--- them in the content editor).
+-- neither (they still appear in search and on their legacy pages; the content editor does
+-- not set a product or topic yet, so they stay unassigned until the page mapping above
+-- covers their pages and this script is run again).
 SELECT 'product' AS kind, p.`code`, COUNT(c.`content_id`) AS items
 FROM `product` p LEFT JOIN `content` c ON c.`product_id` = p.`product_id` AND c.`is_deleted` = 0
 GROUP BY p.`code`
