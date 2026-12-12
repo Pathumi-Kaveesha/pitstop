@@ -30,12 +30,33 @@ final regexp:RegExp MEDIA_LINK = re `^https://[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z
 // Characters that change the order text is read in: embedding, override and isolate controls.
 final regexp:RegExp MEDIA_DIRECTION_TEXT = re `[\u{202A}-\u{202E}\u{2066}-\u{2069}]`;
 
-# Whether an address (or a picture address) is one that may be kept: https, a plain host, and no control or direction-changing character.
+# The digits of a port written right after the host.
+final regexp:RegExp MEDIA_PORT = re `^https://[^/?#:]+:([0-9]{1,5})`;
+
+# Whether an address has no port, or one a browser can use: 1 to 65535. The pattern allows five digits, which can be up to 99999.
+#
+# + address - An address that matched MEDIA_LINK
+# + return - True when it has no port or a usable one
+isolated function hasUsablePort(string address) returns boolean {
+    regexp:Groups? parts = MEDIA_PORT.findGroups(address);
+    if parts is () {
+        return true;
+    }
+    regexp:Span? digits = parts[1];
+    if digits is () {
+        return true;
+    }
+    int|error port = int:fromString(digits.substring());
+    return port is int && port >= 1 && port <= 65535;
+}
+
+# Whether an address (or a picture address) is one that may be kept: https, a plain host, a usable port, and no control or direction-changing character.
 #
 # + address - What the admin gave
 # + return - True when it may be kept
 isolated function isKeepableAddress(string address) returns boolean {
-    return address.length() <= database:JOURNEY_MAX_MEDIA_LINK_LENGTH && MEDIA_LINK.isFullMatch(address) && MEDIA_CONTROL_TEXT.find(address) is () && MEDIA_DIRECTION_TEXT.find(address) is ();
+    return address.length() <= database:JOURNEY_MAX_MEDIA_LINK_LENGTH && MEDIA_LINK.isFullMatch(address) && hasUsablePort(address)
+        && MEDIA_CONTROL_TEXT.find(address) is () && MEDIA_DIRECTION_TEXT.find(address) is ();
 }
 
 // A cover picture: one from the library ("scene:" and a lowercase name; the app uses its default for a name it does not know), or an address.
