@@ -5875,7 +5875,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + return - The section, or an error; 409 when the draft changed or is being written since
     resource function put admin/journey/sections/[int sectionId]/draft(http:RequestContext ctx,
             @http:Payload types:JourneyDraftEdit payload)
-        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:InternalServerError {
+        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:ServiceUnavailable|http:InternalServerError {
 
         string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
         if admin is http:Forbidden|http:InternalServerError {
@@ -5900,6 +5900,11 @@ service http:InterceptableService / on new http:Listener(9090) {
         json|error checked = trap smartsearch:checkJourneyBlock(section.format, payload.block, draft.sources.length(), smartsearch:userJwtOf(ctx));
         if checked is smartsearch:JourneyWriteError {
             return <http:BadRequest>{body: {message: checked.message()}};
+        }
+        if checked is smartsearch:JourneyCheckUnavailableError {
+            // Not the admin's mistake: the check could not be made, so the edit is neither accepted nor called wrong.
+            log:printWarn("The Smart Search service could not check an edited journey block", checked, sectionId = sectionId);
+            return <http:ServiceUnavailable>{body: {message: checked.message()}};
         }
         if checked is error {
             string customError = "Error while checking the edited section";

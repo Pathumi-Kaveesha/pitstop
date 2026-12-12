@@ -393,6 +393,9 @@ public type JourneyPlan record {|
 # The Smart Search service could not write the section. The message is meant for the admin.
 public type JourneyWriteError distinct error;
 
+# The Smart Search service could not check an edited block (it is down, busy or refused the call): the edit itself was not found wrong.
+public type JourneyCheckUnavailableError distinct error;
+
 # What the Smart Search service is asked to write a section from.
 #
 # + title - The section title

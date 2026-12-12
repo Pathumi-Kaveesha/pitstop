@@ -124,12 +124,20 @@ public isolated function writeJourneySection(string title, int[] contentIds, str
 # + block - The edited block
 # + sourceCount - How many contents the draft was written from
 # + userJwt - The caller's login token, forwarded so the service can check it
-# + return - The block, cleaned, or JourneyWriteError with the reason for the admin, or another error
+# + return - The block, cleaned, JourneyWriteError with the reason for the admin when the block was rejected, JourneyCheckUnavailableError when the check could not be made, or another error
 public isolated function checkJourneyBlock(string format, json block, int sourceCount, string? userJwt) returns json|error {
     http:Client journeyClient = check getJourneyClient();
     http:Response response = check journeyClient->post("/journey/check-block", {format, block, sourceCount}, userJwtHeaders(userJwt));
     if response.statusCode != http:STATUS_OK {
-        return error JourneyWriteError(journeyFailureMessage(response));
+        // 400, 413 and 422 are the service saying the block is wrong. Anything else (a 503, a refused login, a busy service) means the check
+        // could not be made, which says nothing about the edit.
+        if response.statusCode == http:STATUS_BAD_REQUEST {
+            return error JourneyWriteError(journeyFailureMessage(response));
+        }
+        if response.statusCode is 413|422 {
+            return error JourneyWriteError("The edited section is too large or is not in the right shape.");
+        }
+        return error JourneyCheckUnavailableError("The edit could not be checked right now. Try again in a moment.");
     }
     json payload = check response.getJsonPayload();
     if payload is map<json> {
