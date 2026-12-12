@@ -622,6 +622,65 @@ def test_a_second_try_is_made_when_the_first_was_quick(claude):
     assert len(fake.calls) == 2
 
 
+# ---- one budget for a call and its retries
+
+def slow_failures(monkeypatch, seconds_each, *replies):
+    """A model that takes `seconds_each` to answer every call, on a clock the test moves."""
+    clock = [0.0]
+    fake = FakeClaude(*replies)
+
+    def create(**request):
+        fake.calls.append(request)
+        clock[0] += seconds_each
+        reply_ = fake.replies.pop(0)
+        if isinstance(reply_, Exception):
+            raise reply_
+        return reply_
+
+    fake.messages = types.SimpleNamespace(create=create)
+    monkeypatch.setattr(journey, "_client", fake)
+    monkeypatch.setattr(journey, "time", types.SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: clock[0]))
+    return fake
+
+
+def test_a_quick_server_error_is_asked_again_with_only_the_time_that_is_left(monkeypatch):
+    fake = slow_failures(monkeypatch, 2.0, status_error(503), reply(GOOD))
+    assert journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 2
+    first, second = (call["timeout"].read for call in fake.calls)
+    assert first == journey.JOURNEY_GENERATION_TIMEOUT_SECONDS
+    # 2 s were used by the first call; the second starts after them, so it may take no more than what is left of the one budget.
+    assert second == journey.JOURNEY_GENERATION_TIMEOUT_SECONDS - 2.0
+
+
+def test_a_server_error_that_came_late_is_not_asked_again(monkeypatch):
+    fake = slow_failures(monkeypatch, 120.0, status_error(503), reply(GOOD))
+    with pytest.raises(journey.JourneyError, match="problem"):
+        journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 1
+
+
+def test_the_retry_is_made_only_when_the_minimum_time_is_left(monkeypatch):
+    budget = journey.JOURNEY_GENERATION_TIMEOUT_SECONDS
+    delay = journey.GENERATION_RETRY_DELAY_SECONDS
+    need = journey.JOURNEY_MIN_RETRY_SECONDS
+    enough = budget - delay - need          # the longest first call that still leaves exactly the minimum
+    fake = slow_failures(monkeypatch, enough, status_error(503), reply(GOOD))
+    assert journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 2
+    fake = slow_failures(monkeypatch, enough + 1, status_error(503), reply(GOOD))
+    with pytest.raises(journey.JourneyError):
+        journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 1
+
+
+def test_a_rate_limit_that_came_late_is_not_asked_again_either(monkeypatch):
+    fake = slow_failures(monkeypatch, 150.0, status_error(429), reply(GOOD))
+    with pytest.raises(journey.JourneyError, match="busy"):
+        journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 1
+
+
 # ---- a block sent in is bounded
 
 def test_a_huge_current_block_is_refused(server):

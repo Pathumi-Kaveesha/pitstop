@@ -41,6 +41,7 @@ from config import (
     JOURNEY_CONNECT_TIMEOUT_SECONDS,
     JOURNEY_EFFORT,
     JOURNEY_GENERATION_TIMEOUT_SECONDS,
+    JOURNEY_MIN_RETRY_SECONDS,
     JOURNEY_MODEL,
 )
 
@@ -489,8 +490,11 @@ def _ask(prompt: str, max_tokens: int, system: str = SYSTEM_PROMPT, cut_ok: bool
     of room is an error, unless `cut_ok` says the caller can use what there is (a summary is cut at a sentence anyway)."""
     last_error: Exception | None = None
     overall = time.monotonic()
+    # The whole of this call, retries included, gets one budget: the backend gives up soon after it, so an answer that comes later is wasted.
+    deadline = overall + JOURNEY_GENERATION_TIMEOUT_SECONDS
     for attempt in range(GENERATION_MAX_RETRIES + 1):
         started = time.monotonic()
+        left = max(1.0, deadline - started)
         try:
             # A plain request like Ask Sales makes: the company gateway returned empty replies when this was streamed.
             response = _client.messages.create(
@@ -499,6 +503,7 @@ def _ask(prompt: str, max_tokens: int, system: str = SYSTEM_PROMPT, cut_ok: bool
                 **({"output_config": {"effort": JOURNEY_EFFORT}} if JOURNEY_EFFORT else {}),
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
+                timeout=anthropic.Timeout(left, connect=min(JOURNEY_CONNECT_TIMEOUT_SECONDS, left)),
             )
             usage = getattr(response, "usage", None)
             logger.info(
@@ -539,6 +544,11 @@ def _ask(prompt: str, max_tokens: int, system: str = SYSTEM_PROMPT, cut_ok: bool
         # A refusal, an empty reply or a cut-off one raises JourneyError above and is not caught here: asking the same
         # question again would only spend another call.
         if attempt < GENERATION_MAX_RETRIES:
+            # A quick failure is asked again; one that came late leaves too little time for an answer to arrive before the backend gives up.
+            time_left = deadline - time.monotonic() - GENERATION_RETRY_DELAY_SECONDS
+            if time_left < JOURNEY_MIN_RETRY_SECONDS:
+                logger.warning("The model failed after %.0f s; only %.0f s of %s s are left, so it is not asked again", time.monotonic() - overall, max(0.0, time_left), JOURNEY_GENERATION_TIMEOUT_SECONDS)
+                break
             time.sleep(GENERATION_RETRY_DELAY_SECONDS)
     raise JourneyError(_what_went_wrong(last_error)) from last_error
 

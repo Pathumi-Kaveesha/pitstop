@@ -181,6 +181,9 @@ JOURNEY_EFFORT = None if _journey_effort in ("", "off", "none") else _journey_ef
 JOURNEY_CONNECT_TIMEOUT_SECONDS = 30
 GENERATION_MAX_RETRIES = 1
 GENERATION_RETRY_DELAY_SECONDS = 3
+# A journey call is asked again after a failure only when at least this much of its time is left. The longest reply is about 4,000 tokens, which the slowest model
+# we run (measured at 60+ tokens a second) writes in about 67 seconds; this is that, rounded up. With less left the backend would give up before the answer came.
+JOURNEY_MIN_RETRY_SECONDS = 70
 
 # Checking the user's login token on each call (see auth.py): the same issuer, audience and JWKS address the backend
 # validates with. The audience can list several, comma-separated.
