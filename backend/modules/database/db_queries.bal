@@ -4790,7 +4790,7 @@ isolated function journeySectionSelectQuery() returns sql:ParameterizedQuery => 
                 FROM generated_journey_section_content jc
                 LEFT JOIN content c ON c.content_id = jc.content_id
                 WHERE jc.section_id = js.section_id
-                    AND (c.content_id IS NULL OR COALESCE(c.is_deleted, 0) = 1 OR c.updated_on > js.draft_generated_at)
+                    AND (c.content_id IS NULL OR COALESCE(c.is_deleted, 0) = 1 OR c.updated_on > COALESCE(js.draft_basis_at, js.draft_generated_at))
             ) THEN 1
             ELSE 0
         END AS out_of_date
@@ -5014,10 +5014,12 @@ isolated function undoJourneyDraftQuery(int sectionId) returns sql:Parameterized
         draft_blocks = draft_previous_blocks,
         draft_sources = draft_previous_sources,
         draft_generated_at = draft_previous_generated_at,
+        draft_basis_at = draft_previous_basis_at,
         draft_inputs = NULL,
         draft_previous_blocks = NULL,
         draft_previous_sources = NULL,
-        draft_previous_generated_at = NULL
+        draft_previous_generated_at = NULL,
+        draft_previous_basis_at = NULL
     WHERE section_id = ${sectionId}
         AND draft_previous_blocks IS NOT NULL
         AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
@@ -5131,6 +5133,8 @@ isolated function saveJourneyDraftQuery(int sectionId, string token, string bloc
     SET draft_previous_blocks = draft_blocks,
         draft_previous_sources = draft_sources,
         draft_previous_generated_at = draft_generated_at,
+        draft_previous_basis_at = draft_basis_at,
+        draft_basis_at = COALESCE(generation_started_at, NOW()),
         draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
         draft_generated_at = draft_latest_at,
         draft_blocks = ${blocks},
@@ -5259,6 +5263,7 @@ isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt,
         draft_previous_blocks = draft_blocks,
         draft_previous_sources = draft_sources,
         draft_previous_generated_at = draft_generated_at,
+        draft_previous_basis_at = draft_basis_at,
         draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
         draft_generated_at = draft_latest_at,
         draft_blocks = ${blocks},
@@ -5477,10 +5482,12 @@ isolated function saveFirstMediaDraftQuery(int sectionId, string blocks, string 
         draft_generated_by = ${editedBy},
         draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
         draft_generated_at = draft_latest_at,
+        draft_basis_at = draft_latest_at,
         draft_inputs = NULL,
         draft_previous_blocks = NULL,
         draft_previous_sources = NULL,
-        draft_previous_generated_at = NULL
+        draft_previous_generated_at = NULL,
+        draft_previous_basis_at = NULL
     WHERE section_id = ${sectionId} AND format = 'media' AND draft_blocks IS NULL
 `;
 
