@@ -2659,10 +2659,16 @@ public isolated function setJourneySectionContents(int sectionId, int[] contentI
 # + sources - The sources, as JSON text
 # + generatedBy - Email of the admin
 # + inputs - The format and instruction of a new writing, or nil for a revision
-# + return - JourneySectionMissingError when the section or this writing is gone, or another error, or nil
-public isolated function saveJourneyDraft(int sectionId, string token, string blocks, string sources, string generatedBy, string? inputs) returns error? {
-    sql:ExecutionResult saved = check dbClient->execute(saveJourneyDraftQuery(sectionId, token, blocks, sources, generatedBy, inputs));
+# + format - The format the section was written in
+# + return - JourneyFormatChangedError when the writing is still current but the section is in another format now, JourneySectionMissingError when the section or this writing is gone, or another error, or nil
+public isolated function saveJourneyDraft(int sectionId, string token, string blocks, string sources, string generatedBy, string? inputs, string format) returns error? {
+    sql:ExecutionResult saved = check dbClient->execute(saveJourneyDraftQuery(sectionId, token, blocks, sources, generatedBy, inputs, format));
     if saved.affectedRowCount == 0 {
+        // Nothing was saved. If the writing is still the current one, it is the format that changed; otherwise the section is gone or a newer writing took over.
+        int current = check dbClient->queryRow(countJourneyWritingOfTokenQuery(sectionId, token));
+        if current > 0 {
+            return error JourneyFormatChangedError("The format of the section changed while it was being written.");
+        }
         return error JourneySectionMissingError("That section or this writing doesn't exist any more.");
     }
 }

@@ -1487,3 +1487,6 @@ public type JourneyStaleDraftError distinct error;
 
 # The contents linked to the section changed since the writing was asked for.
 public type JourneyLinksChangedError distinct error;
+
+# The format of the section changed while it was being written, so what was written does not fit it.
+public type JourneyFormatChangedError distinct error;

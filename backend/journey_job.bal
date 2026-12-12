@@ -64,7 +64,7 @@ isolated function runJourneyGeneration(int sectionId, string token, string title
         } else if blocksText.length() > database:JOURNEY_MAX_STORED_LENGTH || sourcesText.length() > database:JOURNEY_MAX_STORED_LENGTH {
             failure = "The written section is too large to save.";
         } else {
-            error? saved = database:saveJourneyDraft(sectionId, token, blocksText, sourcesText, admin, inputs);
+            error? saved = database:saveJourneyDraft(sectionId, token, blocksText, sourcesText, admin, inputs, format);
             if saved is () {
                 return;
             }
@@ -72,7 +72,12 @@ isolated function runJourneyGeneration(int sectionId, string token, string title
                 // The section was deleted meanwhile, or a newer writing took over: there is nothing to record.
                 return;
             }
-            log:printError("Error while saving the written journey section", saved, sectionId = sectionId);
+            if saved is database:JourneyFormatChangedError {
+                // Not saved: it would be a block that does not fit the section. The writing ends as failed, with the reason.
+                failure = "The format of the section changed while it was being written, so nothing was saved. Write it again.";
+            } else {
+                log:printError("Error while saving the written journey section", saved, sectionId = sectionId);
+            }
         }
     } else if written is smartsearch:JourneyWriteRefused {
         types:JourneyProblem[] problems = from smartsearch:JourneyWriteProblem problem in written.problems

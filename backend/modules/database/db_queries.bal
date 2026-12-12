@@ -5136,8 +5136,9 @@ isolated function insertJourneyLinkQuery(int sectionId, int contentId, int sortO
 # + sources - The sources, as JSON text
 # + generatedBy - Email of the admin
 # + inputs - The format and instruction of a new writing, or nil for a revision
+# + format - The format the section was written in: nothing is saved if the section is shown in another by now
 # + return - SQL parameterized query
-isolated function saveJourneyDraftQuery(int sectionId, string token, string blocks, string sources, string generatedBy, string? inputs)
+isolated function saveJourneyDraftQuery(int sectionId, string token, string blocks, string sources, string generatedBy, string? inputs, string format)
     returns sql:ParameterizedQuery => `
     UPDATE generated_journey_section
     SET draft_previous_blocks = draft_blocks,
@@ -5156,7 +5157,16 @@ isolated function saveJourneyDraftQuery(int sectionId, string token, string bloc
         generation_error = NULL,
         generation_problems = NULL,
         generation_token = NULL
-    WHERE section_id = ${sectionId} AND generation_token = ${token} AND generation_status = 'generating'
+    WHERE section_id = ${sectionId} AND generation_token = ${token} AND generation_status = 'generating' AND format = ${format}
+`;
+
+# Query to count the writings of a section that carry this token and are still going on.
+#
+# + sectionId - The section
+# + token - Identifies the writing
+# + return - SQL parameterized query
+isolated function countJourneyWritingOfTokenQuery(int sectionId, string token) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM generated_journey_section WHERE section_id = ${sectionId} AND generation_token = ${token} AND generation_status = 'generating'
 `;
 
 # Query to get when a section's draft was generated, holding the section until the transaction ends.
