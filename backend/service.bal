@@ -5764,9 +5764,12 @@ service http:InterceptableService / on new http:Listener(9090) {
             jobs.push({contentId: id, sourceHash: content.hash, sourceChars: content.chars, targetChars: target, parts});
         }
         string token = uuid:createType4AsString();
-        error? started = database:startJourneySummaries(sectionId, token, admin, jobs);
+        error? started = database:startJourneySummaries(sectionId, token, admin, jobs, contentIds);
         if started is database:JourneySectionMissingError {
             return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if started is database:JourneyLinksChangedError {
+            return <http:Conflict>{body: {message: "The linked contents changed while this was starting. Check them, then try again."}};
         }
         if started is database:JourneyGeneratingError|database:JourneySummarizingError {
             return <http:Conflict>{body: {message: started.message()}};

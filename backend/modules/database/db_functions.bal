@@ -2873,8 +2873,11 @@ public isolated function getJourneySummaryTexts(int sectionId) returns JourneySu
 # + token - Identifies this work, so an old run cannot overwrite a newer one
 # + createdBy - Email of the admin
 # + jobs - The contents to summarise, as planned
-# + return - JourneySectionMissingError, JourneyGeneratingError, JourneySummarizingError or another error, or nil
-public isolated function startJourneySummaries(int sectionId, string token, string createdBy, types:JourneySummaryJob[] jobs) returns error? {
+# + linkedContentIds - The linked contents the plan was made for, in their order; nothing starts if the links are other ones by now
+# + return - JourneySectionMissingError, JourneyGeneratingError, JourneySummarizingError, JourneyLinksChangedError or another error, or nil
+public isolated function startJourneySummaries(int sectionId, string token, string createdBy, types:JourneySummaryJob[] jobs, int[] linkedContentIds) returns error? {
+    string linkedIds = string:'join(",", ...from int id in linkedContentIds
+        select id.toString());
     transaction {
         error? refusal = ();
         JourneyBusyRow|error busy = dbClient->queryRow(lockJourneySectionForSummaryQuery(sectionId));
@@ -2887,11 +2890,17 @@ public isolated function startJourneySummaries(int sectionId, string token, stri
         } else if busy.summarizing != 0 {
             refusal = error JourneySummarizingError("Contents of this section are being summarised already. Wait for that to finish.");
         } else {
-            foreach types:JourneySummaryJob job in jobs {
-                _ = check dbClient->execute(startJourneySummaryQuery(sectionId, job, token, createdBy));
+            // The section is locked here, so the links cannot change under this check: a plan made for other links is not started.
+            record {|string linked;|} linksNow = check dbClient->queryRow(getJourneyLinkedIdsQuery(sectionId));
+            if linksNow.linked != linkedIds {
+                refusal = error JourneyLinksChangedError("The linked contents changed while this was starting.");
+            } else {
+                foreach types:JourneySummaryJob job in jobs {
+                    _ = check dbClient->execute(startJourneySummaryQuery(sectionId, job, token, createdBy));
+                }
+                // What the AI reads changes, so writing again is no longer "nothing has changed".
+                _ = check dbClient->execute(clearJourneyDraftInputsQuery(sectionId));
             }
-            // What the AI reads changes, so writing again is no longer "nothing has changed".
-            _ = check dbClient->execute(clearJourneyDraftInputsQuery(sectionId));
         }
         if refusal is error {
             rollback;
