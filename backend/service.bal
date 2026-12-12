@@ -5560,6 +5560,11 @@ service http:InterceptableService / on new http:Listener(9090) {
             if prompt is () {
                 return <http:BadRequest>{body: {message: "Say what to change."}};
             }
+            // The writer can only revise a block of the format the section has now: for another it would write a new section from scratch and
+            // call it a revision. Not a 409, which the app words as "being written already".
+            if journeyBlockKindOf(draft.blocks[0]) != journeyFormatKind(section.format) {
+                return <http:BadRequest>{body: {message: "The section's format changed since this draft was written, so it can't be changed. Write it again."}};
+            }
             current = draft.blocks[0];
         }
         map<string> titles = {};
@@ -6092,6 +6097,35 @@ isolated function invalidJourneyPrompt(string? prompt) returns string? {
         return "The instruction holds a character that can't be used.";
     }
     return ();
+}
+
+# The kind of block a section format is written as: the three card formats are all "cards", the two step formats "steps", and every other
+# format is its own kind. The same table as FORMATS in the Python service.
+#
+# + format - The section's format
+# + return - The block type
+isolated function journeyFormatKind(string format) returns string {
+    if format.startsWith("cards-") {
+        return "cards";
+    }
+    if format.startsWith("steps-") {
+        return "steps";
+    }
+    return format;
+}
+
+# The type of a stored block.
+#
+# + block - The block
+# + return - Its type, or an empty text when it has none
+isolated function journeyBlockKindOf(json block) returns string {
+    if block is map<json> {
+        json kind = block["type"];
+        if kind is string {
+            return kind;
+        }
+    }
+    return "";
 }
 
 # A journey section as the answer to a change.
