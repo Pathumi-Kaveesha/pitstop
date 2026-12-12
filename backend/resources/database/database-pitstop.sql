@@ -556,3 +556,77 @@ BEGIN
 END;
 //
 DELIMITER ;
+
+-- Sales Journey (AI): the sections an admin adds to a product page's journey. A section sits in one of ten fixed stages and is either
+-- written by the AI from the contents linked to it, or (format 'media') shows the contents the admin chose, large, with no AI. Sellers only
+-- see the published copy, which keeps its own text and sources. A product page is a page directly under the Products page.
+CREATE TABLE IF NOT EXISTS `generated_journey_section` (
+  `section_id` int NOT NULL AUTO_INCREMENT COMMENT 'Journey section ID',
+  `route_id` int NOT NULL COMMENT 'The product page this journey belongs to',
+  `stage` enum('product','problems','icp','positioning','discovery','stories','plays','battlecards','pricing','certify') NOT NULL COMMENT 'Which of the ten stages',
+  `title` varchar(120) NOT NULL COMMENT 'Section title',
+  `format` varchar(20) NOT NULL DEFAULT 'text' COMMENT 'How the section is shown: text, cards-static, cards-flip, cards-filter, tabs, steps-deck, steps-stepper, accordion, table, callout, quiz or media (contents the admin chose, no AI)',
+  `prompt` varchar(1000) DEFAULT NULL COMMENT 'The author instruction the section was last written with',
+  `show_sources` tinyint(1) NOT NULL DEFAULT 1 COMMENT 'Whether the sources are shown under each part of the section',
+  `sort_order` int NOT NULL DEFAULT 0 COMMENT 'Place within its stage, from 0',
+  `draft_blocks` mediumtext COMMENT 'Latest AI text as JSON, not yet seen by sellers unless published',
+  `draft_sources` mediumtext COMMENT 'JSON list of the contents the draft was written from, in the order its blocks number them',
+  `draft_generated_by` varchar(255) DEFAULT NULL COMMENT 'Email of the admin who generated the draft',
+  `draft_inputs` varchar(1100) DEFAULT NULL COMMENT 'The format and instruction the draft was written with, to warn when writing again would change nothing',
+  `draft_generated_at` datetime DEFAULT NULL COMMENT 'When the draft was generated; grows with every generate',
+  `published_blocks` mediumtext COMMENT 'The text sellers see, as JSON',
+  `published_sources` mediumtext COMMENT 'JSON list of the contents the published text was written from',
+  `published_by` varchar(255) DEFAULT NULL COMMENT 'Email of the admin who published it',
+  `published_at` datetime DEFAULT NULL COMMENT 'When it was published',
+  `published_generated_at` datetime DEFAULT NULL COMMENT 'The draft_generated_at of the draft that was published',
+  `published_show_sources` tinyint(1) DEFAULT NULL COMMENT 'show_sources as it was when the draft was published',
+  `draft_previous_blocks` mediumtext COMMENT 'The draft before the latest one, kept for one undo',
+  `draft_previous_sources` mediumtext COMMENT 'The sources of the draft before the latest one',
+  `draft_previous_generated_at` datetime DEFAULT NULL COMMENT 'When the draft before the latest one was generated',
+  `generation_status` enum('idle','generating','failed') NOT NULL DEFAULT 'idle' COMMENT 'Whether the AI is writing the draft now',
+  `generation_error` varchar(300) DEFAULT NULL COMMENT 'Why the last writing failed',
+  `generation_problems` mediumtext COMMENT 'JSON list of the linked contents the last writing could not use, with the reasons',
+  `generation_started_at` datetime DEFAULT NULL COMMENT 'When the current writing started',
+  `generation_token` varchar(40) DEFAULT NULL COMMENT 'Identifies the current writing, so an old one cannot overwrite a newer one',
+  `created_by` varchar(255) NOT NULL COMMENT 'Email of the admin who added the section',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'When the section was added',
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'When the section last changed',
+  PRIMARY KEY (`section_id`),
+  CONSTRAINT `generated_journey_section_format_chk` CHECK (`format` IN ('text','cards-static','cards-flip','cards-filter','tabs','steps-deck','steps-stepper','accordion','table','callout','quiz','media')),
+  KEY `generated_journey_section_route_stage_order` (`route_id`, `stage`, `sort_order`),
+  CONSTRAINT `generated_journey_section_route_fk` FOREIGN KEY (`route_id`) REFERENCES `route` (`route_id`) ON DELETE CASCADE
+);
+
+-- The contents linked to a journey section, in the order the admin put them.
+CREATE TABLE IF NOT EXISTS `generated_journey_section_content` (
+  `section_id` int NOT NULL COMMENT 'The journey section',
+  `content_id` int NOT NULL COMMENT 'The linked content',
+  `sort_order` int NOT NULL DEFAULT 0 COMMENT 'Place among the linked contents, from 0',
+  PRIMARY KEY (`section_id`, `content_id`),
+  KEY `generated_journey_section_content_content` (`content_id`),
+  CONSTRAINT `generated_journey_section_content_section_fk` FOREIGN KEY (`section_id`) REFERENCES `generated_journey_section` (`section_id`) ON DELETE CASCADE,
+  CONSTRAINT `generated_journey_section_content_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
+);
+
+-- Summaries of linked contents that are too long to be read together by the AI: one row per section and content. A summary is used in place
+-- of the full text only while the full text is still the one it was made from (source_hash), and only when the contents do not fit whole.
+CREATE TABLE IF NOT EXISTS `generated_journey_summary` (
+  `section_id` int NOT NULL COMMENT 'The journey section the summary is for',
+  `content_id` int NOT NULL COMMENT 'The content that was summarised',
+  `status` enum('summarizing','ready','failed') NOT NULL COMMENT 'summarizing: the AI is working on it; ready: the summary can be used; failed: it could not be made',
+  `summary` mediumtext COMMENT 'The summary text, when it is ready',
+  `source_hash` char(64) DEFAULT NULL COMMENT 'Hash of the exact text of the content the summary was made from',
+  `source_chars` int DEFAULT NULL COMMENT 'How long that text was, in characters',
+  `target_chars` int DEFAULT NULL COMMENT 'How long the summary was allowed to be, in characters',
+  `summary_chars` int DEFAULT NULL COMMENT 'How long the summary is, in characters',
+  `parts_done` int NOT NULL DEFAULT 0 COMMENT 'How many parts of the content have been summarised so far',
+  `parts_total` int NOT NULL DEFAULT 0 COMMENT 'In how many parts the content is summarised',
+  `error` varchar(300) DEFAULT NULL COMMENT 'Why the summary could not be made',
+  `token` varchar(40) DEFAULT NULL COMMENT 'Identifies the work in progress, so an old run cannot overwrite a newer one',
+  `progress_at` datetime DEFAULT NULL COMMENT 'When the work last moved on, to tell work that was interrupted',
+  `created_by` varchar(255) NOT NULL COMMENT 'Email of the admin who asked for the summary',
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'When the row last changed',
+  PRIMARY KEY (`section_id`, `content_id`),
+  CONSTRAINT `generated_journey_summary_section_fk` FOREIGN KEY (`section_id`) REFERENCES `generated_journey_section` (`section_id`) ON DELETE CASCADE,
+  CONSTRAINT `generated_journey_summary_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
+);
