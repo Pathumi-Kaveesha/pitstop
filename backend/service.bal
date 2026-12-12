@@ -4661,8 +4661,10 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
+        // Redirects stay off on purpose: following one would be a way to reach an internal address after the check above. Do not enable them.
         http:Client|error targetClient = new (url, {
-            timeout: 15.0
+            timeout: 15.0,
+            followRedirects: {enabled: false}
         });
 
         if targetClient is error {

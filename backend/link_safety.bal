@@ -20,6 +20,13 @@ import ballerina/lang.regexp;
 
 // The link check (verify-preview) makes the server visit an address a person gave it. Without a check, it could be made to visit
 // addresses only the server can reach (itself, other services, the cloud machine's own settings). Only public addresses are visited.
+//
+// This lowers the risk of server-side request forgery but does not close it. A name is looked up here, and the HTTP client looks it up again
+// when it connects: a host with a short lifetime on its answer (DNS rebinding) can say "public" to this check and "internal" to the request,
+// and the answer of verify-preview (a status and a few headers) then tells the caller something about that internal address. The JVM's
+// own cache of answers narrows the window but does not remove it. Two things keep the damage small: the client of verify-preview does not
+// follow redirects (it must stay that way), and nothing but a status and the framing headers is passed back. The real fix is to block the
+// private ranges and the cloud's metadata address for outgoing calls at the network level.
 
 // An address: http or https, a host (a name, a dotted IPv4 number, or an IPv6 number in brackets), an optional port, then a path.
 // A user name and password in it ("user:pass@host") are not accepted.
