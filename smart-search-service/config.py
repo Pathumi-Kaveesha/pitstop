@@ -179,11 +179,18 @@ _journey_effort = os.environ.get("JOURNEY_EFFORT", GENERATION_EFFORT).strip().lo
 JOURNEY_EFFORT = None if _journey_effort in ("", "off", "none") else _journey_effort
 # Opening the connection (the model may be reached through a gateway) gets longer than an answer's 5 s; nothing has been sent yet, so it may be tried again.
 JOURNEY_CONNECT_TIMEOUT_SECONDS = 30
+# The other waits before the reply, which are taken one after another with the connection and the reply (httpx limits each wait on its own, so they are
+# split out of the one budget instead of each getting all of it). Waiting for a free connection is local: 5 s. Sending the request is at most about 0.6 MB
+# (400,000 characters of contents), which a slow 100 KB/s link sends in about 6 s: 10 s.
+JOURNEY_POOL_TIMEOUT_SECONDS = 5
+JOURNEY_WRITE_TIMEOUT_SECONDS = 10
 GENERATION_MAX_RETRIES = 1
 GENERATION_RETRY_DELAY_SECONDS = 3
-# A journey call is asked again after a failure only when at least this much of its time is left. The longest reply is about 4,000 tokens, which the slowest model
-# we run (measured at 60+ tokens a second) writes in about 67 seconds; this is that, rounded up. With less left the backend would give up before the answer came.
-JOURNEY_MIN_RETRY_SECONDS = 70
+# The time the slowest model we run (measured at 60+ tokens a second) needs for the longest reply, about 4,000 tokens: about 67 seconds, rounded up.
+JOURNEY_REPLY_SECONDS = 70
+# A journey call is asked again after a failure only when its waits before the reply, and that reply, still fit in the time that is left. With less left the
+# backend would give up before the answer came.
+JOURNEY_MIN_RETRY_SECONDS = JOURNEY_POOL_TIMEOUT_SECONDS + JOURNEY_CONNECT_TIMEOUT_SECONDS + JOURNEY_WRITE_TIMEOUT_SECONDS + JOURNEY_REPLY_SECONDS
 
 # Checking the user's login token on each call (see auth.py): the same issuer, audience and JWKS address the backend
 # validates with. The audience can list several, comma-separated.

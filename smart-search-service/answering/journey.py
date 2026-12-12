@@ -43,14 +43,29 @@ from config import (
     JOURNEY_GENERATION_TIMEOUT_SECONDS,
     JOURNEY_MIN_RETRY_SECONDS,
     JOURNEY_MODEL,
+    JOURNEY_POOL_TIMEOUT_SECONDS,
+    JOURNEY_WRITE_TIMEOUT_SECONDS,
 )
 
 logger = logging.getLogger("smart-search-service")
 
+
+def _waits(budget: float) -> anthropic.Timeout:
+    """The waits of one call to the model. httpx limits each wait on its own, so they are split out of the budget: waiting for a connection, opening
+    it, sending the request and waiting for the reply, taken one after another, never come to more than `budget`."""
+    before_reply = JOURNEY_POOL_TIMEOUT_SECONDS + JOURNEY_CONNECT_TIMEOUT_SECONDS + JOURNEY_WRITE_TIMEOUT_SECONDS
+    return anthropic.Timeout(
+        connect=JOURNEY_CONNECT_TIMEOUT_SECONDS,
+        pool=JOURNEY_POOL_TIMEOUT_SECONDS,
+        write=JOURNEY_WRITE_TIMEOUT_SECONDS,
+        read=max(1.0, budget - before_reply),
+    )
+
+
 _client = anthropic.Anthropic(
     api_key=ANTHROPIC_API_KEY,
     base_url=ANTHROPIC_BASE_URL,
-    timeout=anthropic.Timeout(JOURNEY_GENERATION_TIMEOUT_SECONDS, connect=JOURNEY_CONNECT_TIMEOUT_SECONDS),
+    timeout=_waits(JOURNEY_GENERATION_TIMEOUT_SECONDS),
     max_retries=0,
 )
 
@@ -509,7 +524,7 @@ def _ask(prompt: str, max_tokens: int, system: str = SYSTEM_PROMPT, cut_ok: bool
                 **({"output_config": {"effort": JOURNEY_EFFORT}} if JOURNEY_EFFORT else {}),
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
-                timeout=anthropic.Timeout(left, connect=min(JOURNEY_CONNECT_TIMEOUT_SECONDS, left)),
+                timeout=_waits(left),
             )
             usage = getattr(response, "usage", None)
             logger.info(
