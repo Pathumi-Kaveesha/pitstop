@@ -124,6 +124,10 @@ isolated function isPublicIpv6(string address) returns boolean {
     if first == 0x100 && g[1] == 0 && g[2] == 0 && g[3] == 0 {
         return false;
     }
+    // The second documentation range (3fff::/20): the first 16 bits are 3fff and the next 4 bits are zero, so the second group is at most 0fff.
+    if first == 0x3fff && g[1] <= 0x0fff {
+        return false;
+    }
     return true;
 }
 
