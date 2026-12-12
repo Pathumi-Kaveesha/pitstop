@@ -1938,7 +1938,8 @@ isolated function updateContentQuery(int? contentId, types:UpdateContentPayload 
 
         caseWhen.push(` END`);
         sql:ParameterizedQuery caseClause = sql:queryConcat(`content_order = CASE `, ...caseWhen);
-        sql:ParameterizedQuery reorderQuery = sql:queryConcat(`UPDATE content SET `, caseClause);
+        // A reorder is not an edit of the content: updated_on is set to itself, so it does not mark journey drafts written from these contents out of date.
+        sql:ParameterizedQuery reorderQuery = sql:queryConcat(`UPDATE content SET `, caseClause, `, updated_on = updated_on`);
 
         sql:ParameterizedQuery idList = contentIds[0];
         foreach int i in 1 ..< contentIds.length() {
