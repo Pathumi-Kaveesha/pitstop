@@ -1569,12 +1569,22 @@ isolated function deleteSmartSearchIndexFailureQuery(int contentId) returns sql:
     DELETE FROM smart_search_index_failure WHERE content_id = ${contentId}
 `;
 
-# Query to record that content is now confirmed indexed.
+# Query to record that content is now confirmed indexed. updated_on is set to itself, since this isn't an edit and must not look like one
+# (a Sales Journey draft is marked out of date when a linked content's updated_on is later than the draft).
 #
 # + contentId - The content's id
 # + return - SQL parameterized query
 isolated function setSmartSearchIndexedAtQuery(int contentId) returns sql:ParameterizedQuery => `
-    UPDATE content SET smart_search_indexed_at = CURRENT_TIMESTAMP WHERE content_id = ${contentId}
+    UPDATE content SET smart_search_indexed_at = CURRENT_TIMESTAMP, updated_on = updated_on WHERE content_id = ${contentId}
+`;
+
+# Query to record that a content's file or page changed at its source and was sent to be indexed again. This is on purpose a change
+# of updated_on: a Sales Journey draft written from the old text is then marked out of date.
+#
+# + contentId - The content's id
+# + return - SQL parameterized query
+isolated function markContentSourceChangedQuery(int contentId) returns sql:ParameterizedQuery => `
+    UPDATE content SET updated_on = CURRENT_TIMESTAMP WHERE content_id = ${contentId}
 `;
 
 # Query to clear a content's confirmed-indexed marker, so a changed link gets re-checked rather

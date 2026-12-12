@@ -419,6 +419,14 @@ public isolated function setSmartSearchIndexedAt(int contentId) returns error? {
     _ = check dbClient->execute(setSmartSearchIndexedAtQuery(contentId));
 }
 
+# Record that a content's file or page changed at its source: its updated time moves, so drafts written from the old text show as out of date.
+#
+# + contentId - The content's id
+# + return - Error, if any
+public isolated function markContentSourceChanged(int contentId) returns error? {
+    _ = check dbClient->execute(markContentSourceChangedQuery(contentId));
+}
+
 # Clear a content's confirmed-indexed marker, so a changed link gets re-checked.
 #
 # + contentId - The content's id

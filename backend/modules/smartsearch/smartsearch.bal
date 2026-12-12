@@ -1905,6 +1905,14 @@ isolated function refreshIndexedContent(int contentId, string checkedLink) retur
         indexContentForSmartSearch(contentId, checkedLink, current.description,
                 displayLinkFor(current.contentType, current.contentSubtype, current.contentLink), SOURCE_REFRESH_REQUESTER,
                 recordTemporaryRejection = false);
+        // The file really changed, so drafts written from its old text must show as out of date. Not for a web page, whose text can differ
+        // at every look and would flag its drafts every week.
+        if !isWebPageLink(checkedLink) {
+            error? markError = database:markContentSourceChanged(contentId);
+            if markError is error {
+                log:printWarn("Smart Search: could not record that a file changed", markError, contentId = contentId);
+            }
+        }
         return true;
     }
 }
