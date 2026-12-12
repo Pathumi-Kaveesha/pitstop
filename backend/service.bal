@@ -5565,6 +5565,13 @@ service http:InterceptableService / on new http:Listener(9090) {
             titles[content.contentId.toString()] = content.title;
             contentIds.push(content.contentId);
         }
+        types:JourneyDraft? draftToChange = section.draft;
+        if payload.edit && draftToChange is types:JourneyDraft {
+            // The draft's source numbers are places in the order it was written from; the AI numbers the contents as they are linked now.
+            string[] writtenOrder = from types:JourneySource written in draftToChange.sources
+                select written.contentId;
+            current = renumberCitations(draftToChange.blocks[0], writtenOrder, contentIds);
+        }
         // A revision's instruction is only for that revision; the section keeps the brief it was written with. A new writing with no
         // instruction of its own uses that brief.
         string? briefToKeep = payload.edit ? () : prompt;

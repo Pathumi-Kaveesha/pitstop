@@ -2166,25 +2166,18 @@ isolated function parseJourneySources(string text) returns types:JourneySource[]
     return sources;
 }
 
-# Whether the contents linked to a section are not the ones its draft was written from.
+# Whether the contents linked to a section are not the ones its draft was written from, in the same order: the draft's source numbers
+# are places in that order, so a different order points them at other contents.
 #
-# + links - The live contents linked now
-# + sources - The contents the draft was written from
+# + links - The live contents linked now, in their order
+# + sources - The contents the draft was written from, in the order its blocks number them
 # + return - True if they differ
 isolated function journeyLinksDiffer(JourneyLinkRow[] links, types:JourneySource[] sources) returns boolean {
-    map<boolean> linked = {};
-    foreach JourneyLinkRow link in links {
-        linked[link.contentId.toString()] = true;
-    }
-    map<boolean> written = {};
-    foreach types:JourneySource item in sources {
-        written[item.contentId] = true;
-    }
-    if linked.length() != written.length() {
+    if links.length() != sources.length() {
         return true;
     }
-    foreach string key in linked.keys() {
-        if !written.hasKey(key) {
+    foreach int i in 0 ..< links.length() {
+        if links[i].contentId.toString() != sources[i].contentId {
             return true;
         }
     }
