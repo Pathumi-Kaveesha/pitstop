@@ -41,3 +41,23 @@ public const string PROD_LAUNCH_DATE_STR = "2026-08-21";
 // The time spent on them is saved under those addresses, so a page filter must recognise them as well as the page's own path.
 const string FLIGHT_DECK_HOME_ADDRESS = "/sales/flight-deck";
 const string FLIGHT_DECK_PAGE_ADDRESS_PREFIX = "/sales/flight-deck/library/page?path=";
+
+// Sales Journey limits
+public const int JOURNEY_MAX_SECTIONS_PER_STAGE = 20;
+public const int JOURNEY_MAX_LINKED_CONTENTS = 12;
+public const int JOURNEY_MAX_TITLE_LENGTH = 120;
+public const int JOURNEY_MAX_PROMPT_LENGTH = 1000;
+
+// A "contents only" section: how many contents, and how long the title and address of a link may be.
+public const int JOURNEY_MAX_MEDIA_ITEMS = 12;
+public const int JOURNEY_MAX_MEDIA_TITLE_LENGTH = 200;
+public const int JOURNEY_MAX_MEDIA_LINK_LENGTH = 2000;
+// A writing that has not finished by then is shown as failed: the backend may have restarted while it ran.
+public const int JOURNEY_GENERATION_STALE_MINUTES = 6;
+
+// Summarising is taken as interrupted when it has made no progress for this long. One part is asked for within 200 seconds and waiting
+// for a free place takes at most a minute more, so a longer silence means the work is gone. Contents waiting for their turn are kept
+// alive by the progress of the one before them.
+public const int JOURNEY_SUMMARY_STALE_MINUTES = 8;
+// The most a section's blocks or sources may take when stored, in characters
+public const int JOURNEY_MAX_STORED_LENGTH = 500 * 1024;

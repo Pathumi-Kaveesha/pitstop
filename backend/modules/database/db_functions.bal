@@ -17,6 +17,7 @@
 import pitstop.entity;
 import pitstop.types;
 
+import ballerina/lang.value;
 import ballerina/log;
 import ballerina/sql;
 
@@ -2121,4 +2122,981 @@ public isolated function getHomeUsage(int? routeId, int? sectionId, int? content
     stream<HomeUsageRow, sql:Error?> rows = dbClient->query(query);
     return from HomeUsageRow row in rows
         select row.label;
+}
+
+# Get the product pages (pages directly under the Products page) a person may see.
+#
+# + isUser - Whether the requester is not an admin; a hidden page is then left out
+# + return - The product pages or error
+public isolated function getJourneyProducts(boolean isUser) returns JourneyProductRow[]|error {
+    stream<JourneyProductRow, sql:Error?> rows = dbClient->query(getJourneyProductsQuery((), isUser));
+    return from JourneyProductRow row in rows
+        select row;
+}
+
+# Get one product page, when it is one and the person may see it.
+#
+# + routeId - The page
+# + isUser - Whether the requester is not an admin; a hidden page is then not found
+# + return - The product page, nothing when it is not one, or error
+public isolated function getJourneyProduct(int routeId, boolean isUser) returns JourneyProductRow|error? {
+    JourneyProductRow|error row = dbClient->queryRow(getJourneyProductsQuery(routeId, isUser));
+    return row is sql:NoRowsError ? () : row;
+}
+
+# The stored blocks of a section, as a list.
+#
+# + text - The stored JSON text
+# + return - The blocks or error
+isolated function parseJourneyBlocks(string text) returns json[]|error {
+    json parsed = check value:fromJsonString(text);
+    if parsed is json[] {
+        return parsed;
+    }
+    return error("The stored blocks are not a list.");
+}
+
+# The stored sources of a section, as a list.
+#
+# + text - The stored JSON text
+# + return - The sources or error
+isolated function parseJourneySources(string text) returns types:JourneySource[]|error {
+    json parsed = check value:fromJsonString(text);
+    types:JourneySource[] sources = check parsed.cloneWithType();
+    return sources;
+}
+
+# Whether the contents linked to a section are not the ones its draft was written from.
+#
+# + links - The live contents linked now
+# + sources - The contents the draft was written from
+# + return - True if they differ
+isolated function journeyLinksDiffer(JourneyLinkRow[] links, types:JourneySource[] sources) returns boolean {
+    map<boolean> linked = {};
+    foreach JourneyLinkRow link in links {
+        linked[link.contentId.toString()] = true;
+    }
+    map<boolean> written = {};
+    foreach types:JourneySource item in sources {
+        written[item.contentId] = true;
+    }
+    if linked.length() != written.length() {
+        return true;
+    }
+    foreach string key in linked.keys() {
+        if !written.hasKey(key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# A stored section in the shape an admin gets.
+#
+# + row - The stored section with its status
+# + links - Its live linked contents
+# + summaryRows - The summaries kept for its contents
+# + return - The section or error
+isolated function adminJourneySectionFrom(JourneySectionRow row, JourneyLinkRow[] links, JourneySummaryRow[] summaryRows)
+        returns types:AdminJourneySection|error {
+    types:JourneyContentRef[] contents = from JourneyLinkRow link in links
+        select {contentId: link.contentId, title: link.title};
+    types:JourneyDraft? draft = ();
+    boolean linksChanged = false;
+    string? draftBlocks = row.draftBlocks;
+    string? draftSources = row.draftSources;
+    string? generatedBy = row.draftGeneratedBy;
+    string? generatedAt = row.draftGeneratedAt;
+    if draftBlocks is string && draftSources is string && generatedBy is string && generatedAt is string {
+        types:JourneySource[] sources = check parseJourneySources(draftSources);
+        draft = {blocks: check parseJourneyBlocks(draftBlocks), sources, generatedBy, generatedAt};
+        linksChanged = journeyLinksDiffer(links, sources);
+    }
+    types:JourneyPublished? published = ();
+    string? publishedBlocks = row.publishedBlocks;
+    string? publishedSources = row.publishedSources;
+    string? publishedBy = row.publishedBy;
+    string? publishedAt = row.publishedAt;
+    if publishedBlocks is string && publishedSources is string && publishedBy is string && publishedAt is string {
+        published = {
+            blocks: check parseJourneyBlocks(publishedBlocks),
+            sources: check parseJourneySources(publishedSources),
+            publishedBy,
+            publishedAt,
+            showSources: row.publishedShowSources != 0
+        };
+    }
+    types:JourneyProblem[]? problems = ();
+    string? problemsText = row.generationProblems;
+    if problemsText is string {
+        json|error parsedProblems = value:fromJsonString(problemsText);
+        if parsedProblems is json {
+            types:JourneyProblem[]|error typed = parsedProblems.cloneWithType();
+            if typed is types:JourneyProblem[] {
+                problems = typed;
+            }
+        }
+    }
+    return {
+        sectionId: row.sectionId,
+        stage: row.stage,
+        title: row.title,
+        sortOrder: row.sortOrder,
+        contents,
+        status: row.status == "empty" ? "empty" : (row.status == "published" ? "published" : "draft"),
+        outOfDate: row.outOfDate == 1,
+        linksChanged,
+        format: check row.format.ensureType(),
+        prompt: row.prompt,
+        showSources: row.showSources == 1,
+        canUndo: row.canUndo == 1,
+        generation: {
+            status: row.generationStatus == "generating" ? "generating" : (row.generationStatus == "failed" ? "failed" : "idle"),
+            errorMessage: row.generationError,
+            problems,
+            startedAt: row.generationStartedAt
+        },
+        summaries: from JourneySummaryRow summary in summaryRows
+            select journeySummaryInfoFrom(summary),
+        draft,
+        published
+    };
+}
+
+# A summary as the admin screen shows it.
+#
+# + row - The stored summary
+# + return - The summary
+isolated function journeySummaryInfoFrom(JourneySummaryRow row) returns types:JourneySummaryInfo => {
+    contentId: row.contentId,
+    status: row.status == "ready" ? "ready" : (row.status == "summarizing" ? "summarizing" : "failed"),
+    sourceChars: row.sourceChars,
+    summaryChars: row.summaryChars,
+    targetChars: row.targetChars,
+    partsDone: row.partsDone,
+    partsTotal: row.partsTotal,
+    errorMessage: row.errorMessage
+};
+
+# Say where each source is now, so a reader can go to the content on its page. A source whose content is gone, retired for this
+# reader, or on a page that is gone gets no place.
+#
+# + sources - The sources, changed in place
+# + isUser - Whether the reader is not an admin
+# + return - Nil, or an error
+isolated function locateSources(types:JourneySource[][] sources, boolean isUser) returns error? {
+    int[] ids = [];
+    map<boolean> seen = {};
+    foreach types:JourneySource[] group in sources {
+        foreach types:JourneySource used in group {
+            int|error id = int:fromString(used.contentId);
+            if id is int && !seen.hasKey(used.contentId) {
+                seen[used.contentId] = true;
+                ids.push(id);
+            }
+        }
+    }
+    if ids.length() == 0 {
+        return;
+    }
+    map<ContentLocationRow> places = {};
+    int chunkStart = 0;
+    while chunkStart < ids.length() {
+        int[] chunk = ids.slice(chunkStart, int:min(chunkStart + 500, ids.length()));
+        stream<ContentLocationRow, sql:Error?> locationStream = dbClient->query(getContentLocationsQuery(chunk, isUser));
+        check from ContentLocationRow place in locationStream
+            do {
+                places[place.contentId.toString()] = place;
+            };
+        chunkStart += 500;
+    }
+    foreach types:JourneySource[] group in sources {
+        foreach types:JourneySource used in group {
+            ContentLocationRow? place = places[used.contentId];
+            if place is ContentLocationRow {
+                used.path = place.routePath;
+                int? placeSection = place.sectionId;
+                if placeSection is int {
+                    used.sectionId = placeSection;
+                }
+            }
+        }
+    }
+}
+
+# Give an admin's section the place of each of its sources.
+#
+# + sections - The sections, changed in place
+# + return - Nil, or an error
+isolated function locateAdminSources(types:AdminJourneySection[] sections) returns error? {
+    types:JourneySource[][] groups = [];
+    foreach types:AdminJourneySection section in sections {
+        types:JourneyDraft? draft = section.draft;
+        if draft is types:JourneyDraft {
+            groups.push(draft.sources);
+        }
+        types:JourneyPublished? published = section.published;
+        if published is types:JourneyPublished {
+            groups.push(published.sources);
+        }
+    }
+    check locateSources(groups, false);
+}
+
+# Get the journey of a product page as an admin sees it: every section, with its draft and published text.
+#
+# + routeId - The product page
+# + return - The journey, nothing when the page is not a product page, or error
+public isolated function getAdminJourney(int routeId) returns types:AdminJourney|error? {
+    JourneyProductRow? product = check getJourneyProduct(routeId, false);
+    if product is () {
+        return ();
+    }
+    stream<JourneySectionRow, sql:Error?> sectionStream = dbClient->query(getGeneratedJourneySectionsQuery(routeId));
+    JourneySectionRow[] rows = check from JourneySectionRow row in sectionStream
+        select row;
+    stream<JourneyLinkRow, sql:Error?> linkStream = dbClient->query(getJourneyLinksQuery(routeId));
+    JourneyLinkRow[] links = check from JourneyLinkRow link in linkStream
+        select link;
+    stream<JourneySummaryRow, sql:Error?> summaryStream = dbClient->query(getJourneySummariesByRouteQuery(routeId));
+    JourneySummaryRow[] summaries = check from JourneySummaryRow summary in summaryStream
+        select summary;
+    types:AdminJourneySection[] sections = [];
+    foreach JourneySectionRow row in rows {
+        JourneyLinkRow[] own = [];
+        foreach JourneyLinkRow link in links {
+            if link.sectionId == row.sectionId {
+                own.push(link);
+            }
+        }
+        JourneySummaryRow[] ownSummaries = from JourneySummaryRow summary in summaries
+            where summary.sectionId == row.sectionId
+            select summary;
+        sections.push(check adminJourneySectionFrom(row, own, ownSummaries));
+    }
+    check locateAdminSources(sections);
+    check resolveAdminMedia(sections);
+    return {routeId: product.routeId, productName: product.name, sections};
+}
+
+# Get one journey section as an admin sees it.
+#
+# + sectionId - The section
+# + return - The section, nothing when it is not there, or error
+public isolated function getAdminJourneySection(int sectionId) returns types:AdminJourneySection|error? {
+    JourneySectionRow|error row = dbClient->queryRow(getJourneySectionQuery(sectionId));
+    if row is sql:NoRowsError {
+        return ();
+    }
+    stream<JourneyLinkRow, sql:Error?> linkStream = dbClient->query(getJourneySectionLinksQuery(sectionId));
+    JourneyLinkRow[] links = check from JourneyLinkRow link in linkStream
+        select link;
+    stream<JourneySummaryRow, sql:Error?> summaryStream = dbClient->query(getJourneySummariesQuery(sectionId));
+    JourneySummaryRow[] summaries = check from JourneySummaryRow summary in summaryStream
+        select summary;
+    types:AdminJourneySection section = check adminJourneySectionFrom(check row, links, summaries);
+    check locateAdminSources([section]);
+    check resolveAdminMedia([section]);
+    return section;
+}
+
+# The page a journey section is on, when the section and its page are still there.
+#
+# + sectionId - The section
+# + return - The page, or JourneySectionMissingError
+isolated function requireJourneySection(int sectionId) returns int|error {
+    int|error routeId = dbClient->queryRow(getJourneySectionRouteQuery(sectionId));
+    if routeId is sql:NoRowsError {
+        return error JourneySectionMissingError("That section doesn't exist any more.");
+    }
+    return routeId;
+}
+
+# Add a section at the end of a stage of a product page's journey.
+#
+# + routeId - The product page
+# + stage - The stage
+# + title - The title
+# + format - How it is shown
+# + prompt - The author instruction, if any
+# + showSources - Whether the sources show under each part
+# + createdBy - Email of the admin
+# + return - The new section's id, or JourneyProductMissingError, JourneyStageFullError or another error
+public isolated function createJourneySection(int routeId, string stage, string title, string format, string? prompt,
+        boolean showSources, string createdBy) returns int|error {
+    int sectionId = 0;
+    transaction {
+        // The page tree is locked first, like a page delete does, so the page cannot be deleted between the check and the insert.
+        check lockRouteTree();
+        error? refusal = ();
+        JourneyProductRow|error product = dbClient->queryRow(getJourneyProductsQuery(routeId, false));
+        if product is sql:NoRowsError {
+            refusal = error JourneyProductMissingError("That page is not a product page.");
+        } else if product is error {
+            refusal = product;
+        } else {
+            int count = check dbClient->queryRow(countJourneyStageSectionsQuery(routeId, stage));
+            if count >= JOURNEY_MAX_SECTIONS_PER_STAGE {
+                refusal = error JourneyStageFullError("That stage already has the most sections.");
+            } else {
+                int next = check dbClient->queryRow(getJourneyNextOrderQuery(routeId, stage));
+                sql:ExecutionResult created = check dbClient->execute(
+                    insertJourneySectionQuery(routeId, stage, title, format, prompt, showSources, next, createdBy));
+                int|string? newId = created.lastInsertId;
+                if newId is int {
+                    sectionId = newId;
+                } else {
+                    refusal = error("The new section has no id.");
+                }
+            }
+        }
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
+    }
+    return sectionId;
+}
+
+# Change a section's title, format, instruction and whether sources show; what is not given stays as it is.
+#
+# + sectionId - The section
+# + settings - The changes
+# + return - JourneySectionMissingError or another error, or nil
+public isolated function updateJourneySettings(int sectionId, types:JourneySettings settings) returns error? {
+    types:AdminJourneySection|error? current = getAdminJourneySection(sectionId);
+    if current is error {
+        return current;
+    }
+    if current is () {
+        return error JourneySectionMissingError("That section doesn't exist any more.");
+    }
+    string? prompt = settings.hasKey("prompt") ? settings?.prompt : current.prompt;
+    if prompt is string && prompt.trim() == "" {
+        prompt = ();
+    }
+    _ = check dbClient->execute(updateJourneySettingsQuery(sectionId, settings?.title ?: current.title,
+        settings?.format ?: current.format, prompt, settings?.showSources ?: current.showSources));
+}
+
+# Mark that the AI starts writing a section's draft, unless it is already being written.
+#
+# + sectionId - The section
+# + token - Identifies this writing
+# + prompt - The author instruction for this writing
+# + return - True when the writing started, false when one is running, JourneySectionMissingError or another error
+public isolated function startJourneyGeneration(int sectionId, string token, string? prompt) returns boolean|error {
+    _ = check requireJourneySection(sectionId);
+    sql:ExecutionResult started = check dbClient->execute(startJourneyGenerationQuery(sectionId, token, prompt));
+    return started.affectedRowCount == 1;
+}
+
+# Record that a writing did not give a draft. Nothing changes when the writing is not the current one any more.
+#
+# + sectionId - The section
+# + token - Identifies the writing
+# + message - Why, for the admin
+# + problems - The contents it could not use, as JSON text, if that was why
+# + return - Nil, or an error
+public isolated function failJourneyGeneration(int sectionId, string token, string message, string? problems = ()) returns error? {
+    string shown = message.length() > 300 ? message.substring(0, 300) : message;
+    _ = check dbClient->execute(failJourneyGenerationQuery(sectionId, token, shown, problems));
+}
+
+# Bring back the draft before the latest one, once.
+#
+# + sectionId - The section
+# + return - JourneySectionMissingError, JourneyNothingToUndoError or another error, or nil
+public isolated function undoJourneyDraft(int sectionId) returns error? {
+    _ = check requireJourneySection(sectionId);
+    sql:ExecutionResult undone = check dbClient->execute(undoJourneyDraftQuery(sectionId));
+    if undone.affectedRowCount == 0 {
+        return error JourneyNothingToUndoError("There is no earlier draft to go back to.");
+    }
+}
+
+# Delete a section, with its links.
+#
+# + sectionId - The section
+# + return - JourneySectionMissingError or another error, or nil
+public isolated function deleteJourneySection(int sectionId) returns error? {
+    _ = check requireJourneySection(sectionId);
+    _ = check dbClient->execute(deleteJourneySectionQuery(sectionId));
+}
+
+# Put the sections of a stage in a new order. The ids must be exactly the sections of the stage.
+#
+# + routeId - The product page
+# + stage - The stage
+# + sectionIds - Every section of the stage, in the new order
+# + return - JourneyProductMissingError, JourneyOrderMismatchError or another error, or nil
+public isolated function reorderJourneySections(int routeId, string stage, int[] sectionIds) returns error? {
+    transaction {
+        check lockRouteTree();
+        error? refusal = ();
+        JourneyProductRow|error product = dbClient->queryRow(getJourneyProductsQuery(routeId, false));
+        if product is sql:NoRowsError {
+            refusal = error JourneyProductMissingError("That page is not a product page.");
+        } else if product is error {
+            refusal = product;
+        } else {
+            stream<record {|int section_id;|}, sql:Error?> idStream = dbClient->query(
+                getJourneyStageSectionIdsQuery(routeId, stage));
+            int[] current = check from record {|int section_id;|} row in idStream
+                select row.section_id;
+            map<boolean> wanted = {};
+            foreach int id in sectionIds {
+                wanted[id.toString()] = true;
+            }
+            boolean sameSections = sectionIds.length() == current.length() && wanted.length() == current.length();
+            foreach int id in current {
+                if !wanted.hasKey(id.toString()) {
+                    sameSections = false;
+                }
+            }
+            if !sameSections {
+                refusal = error JourneyOrderMismatchError("The sections of this stage changed. Reload, then try again.");
+            } else {
+                foreach int i in 0 ..< sectionIds.length() {
+                    _ = check dbClient->execute(setJourneySortOrderQuery(sectionIds[i], i));
+                }
+            }
+        }
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
+    }
+}
+
+# Replace the contents linked to a section.
+#
+# + sectionId - The section
+# + contentIds - The contents, in order, without repeats; none clears them
+# + return - JourneySectionMissingError, JourneyContentMissingError or another error, or nil
+public isolated function setJourneySectionContents(int sectionId, int[] contentIds) returns error? {
+    transaction {
+        error? refusal = ();
+        int|error routeId = requireJourneySection(sectionId);
+        if routeId is int {
+            // Two saves of the same section's contents at once would each delete and insert the links, and could wait on each other.
+            int _ = check dbClient->queryRow(lockJourneySectionQuery(sectionId));
+        }
+        int live = contentIds.length();
+        if routeId is int && contentIds.length() > 0 {
+            live = check dbClient->queryRow(countLiveContentsQuery(contentIds));
+        }
+        if routeId is error {
+            refusal = routeId;
+        } else if live != contentIds.length() {
+            refusal = error JourneyContentMissingError("A content you picked doesn't exist any more.");
+        } else {
+            _ = check dbClient->execute(deleteJourneyLinksQuery(sectionId));
+            foreach int i in 0 ..< contentIds.length() {
+                _ = check dbClient->execute(insertJourneyLinkQuery(sectionId, contentIds[i], i));
+            }
+            _ = check dbClient->execute(deleteUnlinkedJourneySummariesQuery(sectionId, contentIds));
+        }
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
+    }
+}
+
+# Save a new draft for a section, replacing the one before it.
+#
+# + sectionId - The section
+# + token - Identifies the writing this draft comes from
+# + blocks - The blocks, as JSON text
+# + sources - The sources, as JSON text
+# + generatedBy - Email of the admin
+# + inputs - The format and instruction of a new writing, or nil for a revision
+# + return - JourneySectionMissingError when the section or this writing is gone, or another error, or nil
+public isolated function saveJourneyDraft(int sectionId, string token, string blocks, string sources, string generatedBy, string? inputs) returns error? {
+    sql:ExecutionResult saved = check dbClient->execute(saveJourneyDraftQuery(sectionId, token, blocks, sources, generatedBy, inputs));
+    if saved.affectedRowCount == 0 {
+        return error JourneySectionMissingError("That section or this writing doesn't exist any more.");
+    }
+}
+
+# Publish a section's draft for sellers, when it is still the draft the admin looked at.
+#
+# + sectionId - The section
+# + generatedAt - When the draft the admin looked at was generated
+# + publishedBy - Email of the admin
+# + return - JourneySectionMissingError, JourneyNoDraftError, JourneyStaleDraftError or another error, or nil
+public isolated function publishJourneySection(int sectionId, string generatedAt, string publishedBy) returns error? {
+    transaction {
+        error? refusal = ();
+        int|error routeId = requireJourneySection(sectionId);
+        if routeId is error {
+            refusal = routeId;
+        } else {
+            record {|string? generatedAt;|}|error draft = dbClient->queryRow(getJourneyDraftTimeForUpdateQuery(sectionId));
+            if draft is sql:NoRowsError {
+                refusal = error JourneySectionMissingError("That section doesn't exist any more.");
+            } else if draft is error {
+                refusal = draft;
+            } else if draft.generatedAt is () {
+                refusal = error JourneyNoDraftError("There is no draft to publish.");
+            } else if draft.generatedAt != generatedAt {
+                refusal = error JourneyStaleDraftError("The draft changed since you looked at it.");
+            } else {
+                _ = check dbClient->execute(publishJourneySectionQuery(sectionId, publishedBy));
+            }
+        }
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
+    }
+}
+
+# Take a section's text away from sellers; the draft stays.
+#
+# + sectionId - The section
+# + return - JourneySectionMissingError or another error, or nil
+public isolated function unpublishJourneySection(int sectionId) returns error? {
+    _ = check requireJourneySection(sectionId);
+    _ = check dbClient->execute(unpublishJourneySectionQuery(sectionId));
+}
+
+# The published sections a person may read, with the sections left out when they could not open every content they were written from.
+#
+# + routeId - One product page, or nothing for all of them
+# + isUser - Whether the requester is not an admin; admins also see retired contents and contents on hidden pages
+# + return - Each readable section with the page it is on, in order, or error
+isolated function readableJourneySections(int? routeId, boolean isUser)
+        returns [int, string, types:SellerJourneySection][]|error {
+    stream<JourneyPublishedRow, sql:Error?> rowStream = dbClient->query(getJourneyPublishedSectionsQuery(routeId, isUser));
+    JourneyPublishedRow[] rows = check from JourneyPublishedRow row in rowStream
+        select row;
+    [JourneyPublishedRow, json[], types:JourneySource[]][] parsed = [];
+    map<boolean> wanted = {};
+    foreach JourneyPublishedRow row in rows {
+        json[]|error blocks = parseJourneyBlocks(row.publishedBlocks);
+        types:JourneySource[]|error sources = parseJourneySources(row.publishedSources);
+        if blocks is error || sources is error {
+            log:printWarn("Skipped a journey section with unreadable stored text", sectionId = row.sectionId);
+            continue;
+        }
+        parsed.push([row, blocks, sources]);
+        foreach types:JourneySource used in sources {
+            wanted[used.contentId] = true;
+        }
+    }
+    // Only ids that are plain numbers can be asked about; any other makes its section unreadable below.
+    int[] ids = [];
+    foreach string id in wanted.keys() {
+        int|error number = int:fromString(id);
+        if number is int {
+            ids.push(number);
+        }
+    }
+    map<boolean> openable = {};
+    int chunkSize = 500;
+    int chunkStart = 0;
+    while chunkStart < ids.length() {
+        int[] chunk = ids.slice(chunkStart, int:min(chunkStart + chunkSize, ids.length()));
+        stream<record {|int content_id;|}, sql:Error?> openStream = dbClient->query(getOpenableContentIdsQuery(chunk, isUser));
+        check from record {|int content_id;|} row in openStream
+            do {
+                openable[row.content_id.toString()] = true;
+            };
+        chunkStart += chunkSize;
+    }
+    // A "contents only" section has no sources: each content it shows is checked on its own, and one the reader may not open is left out.
+    // What a section is comes from how it is shown, never from what its blocks say: a block of the wrong kind makes the section unreadable.
+    json[][] mediaGroups = [];
+    foreach [JourneyPublishedRow, json[], types:JourneySource[]] [row, blocks, _] in parsed {
+        if row.format == "media" && blocks.length() > 0 && isMediaBlock(blocks[0]) {
+            mediaGroups.push(blocks);
+        }
+    }
+    check resolveMediaBlocks(mediaGroups, isUser);
+    [int, string, types:SellerJourneySection][] readable = [];
+    foreach [JourneyPublishedRow, json[], types:JourneySource[]] [row, blocks, sources] in parsed {
+        boolean mediaBlocks = blocks.length() > 0 && isMediaBlock(blocks[0]);
+        if row.format == "media" || mediaBlocks {
+            if row.format == "media" && mediaBlocks && mediaItemCount(blocks[0]) > 0 {
+                readable.push([row.routeId, row.stage, {sectionId: row.sectionId, title: row.title, blocks, sources: [], showSources: false}]);
+            }
+            continue;
+        }
+        boolean allOpenable = sources.length() > 0;
+        foreach types:JourneySource used in sources {
+            if !openable.hasKey(used.contentId) {
+                allOpenable = false;
+            }
+        }
+        if !allOpenable {
+            continue;
+        }
+        readable.push([row.routeId, row.stage, {sectionId: row.sectionId, title: row.title, blocks, sources,
+            showSources: row.publishedShowSources != 0}]);
+    }
+    types:JourneySource[][] groups = from [int, string, types:SellerJourneySection] [_, _, section] in readable
+        select section.sources;
+    check locateSources(groups, isUser);
+    return readable;
+}
+
+# Get the journey of a product page as a seller sees it: only published sections, and only those whose every content the person can open.
+#
+# + routeId - The product page
+# + isUser - Whether the requester is not an admin
+# + return - The journey, nothing when the page is not a product page the person may see, or error
+public isolated function getSellerJourney(int routeId, boolean isUser) returns types:SellerJourney|error? {
+    JourneyProductRow? product = check getJourneyProduct(routeId, isUser);
+    if product is () {
+        return ();
+    }
+    types:SellerJourneyStage[] stages = [];
+    foreach [int, string, types:SellerJourneySection] [_, stage, section] in check readableJourneySections(routeId, isUser) {
+        if stages.length() > 0 && stages[stages.length() - 1].stage == stage {
+            stages[stages.length() - 1].sections.push(section);
+        } else {
+            stages.push({stage, sections: [section]});
+        }
+    }
+    return {routeId: product.routeId, name: product.name, stages};
+}
+
+# Get the product pages a person may see, each with how many published sections they can read.
+#
+# + isUser - Whether the requester is not an admin
+# + return - The product pages or error
+public isolated function getSellerJourneyProducts(boolean isUser) returns types:JourneyProduct[]|error {
+    JourneyProductRow[] products = check getJourneyProducts(isUser);
+    map<int> counts = {};
+    foreach [int, string, types:SellerJourneySection] [routeId, _, _] in check readableJourneySections((), isUser) {
+        counts[routeId.toString()] = (counts[routeId.toString()] ?: 0) + 1;
+    }
+    return from JourneyProductRow product in products
+        select {
+            routeId: product.routeId,
+            name: product.name,
+            path: product.path,
+            publishedSections: counts[product.routeId.toString()] ?: 0
+        };
+}
+
+# What the draft of a section was written with: its format and instruction, or nil when that is not known (a revision, or after an undo).
+#
+# + sectionId - The section
+# + return - The format and instruction, nil, or an error
+public isolated function getJourneyDraftInputs(int sectionId) returns string?|error {
+    record {|string? inputs;|}|error row = dbClient->queryRow(getJourneyDraftInputsQuery(sectionId));
+    if row is sql:NoRowsError {
+        return ();
+    }
+    if row is error {
+        return row;
+    }
+    return row.inputs;
+}
+
+# Save an admin's own edit of a draft as the new draft.
+#
+# + sectionId - The section
+# + generatedAt - When the draft the admin edited was generated
+# + blocks - The edited blocks, as JSON text
+# + editedBy - Email of the admin
+# + return - JourneySectionMissingError, JourneyStaleDraftError when the draft changed or is being written, or another error, or nil
+public isolated function saveEditedJourneyDraft(int sectionId, string generatedAt, string blocks, string editedBy) returns error? {
+    _ = check requireJourneySection(sectionId);
+    sql:ExecutionResult saved = check dbClient->execute(saveEditedJourneyDraftQuery(sectionId, generatedAt, blocks, editedBy));
+    if saved.affectedRowCount == 0 {
+        return error JourneyStaleDraftError("The draft changed, or is being written, since you opened it.");
+    }
+}
+
+# Get the summaries kept for a section, as the admin screen shows them.
+#
+# + sectionId - The section
+# + return - The summaries or error
+public isolated function getJourneySummaries(int sectionId) returns types:JourneySummaryInfo[]|error {
+    stream<JourneySummaryRow, sql:Error?> summaryStream = dbClient->query(getJourneySummariesQuery(sectionId));
+    return from JourneySummaryRow summary in summaryStream
+        select journeySummaryInfoFrom(summary);
+}
+
+# Get which texts the ready summaries of a section were made from, and how long they are.
+#
+# + sectionId - The section
+# + return - The summaries without their text, or error
+public isolated function getJourneySummaryMetas(int sectionId) returns JourneySummaryMetaRow[]|error {
+    stream<JourneySummaryMetaRow, sql:Error?> metaStream = dbClient->query(getJourneySummaryMetasQuery(sectionId));
+    return from JourneySummaryMetaRow meta in metaStream
+        select meta;
+}
+
+# Get the ready summaries of a section, with their text.
+#
+# + sectionId - The section
+# + return - The summaries or error
+public isolated function getJourneySummaryTexts(int sectionId) returns JourneySummaryTextRow[]|error {
+    stream<JourneySummaryTextRow, sql:Error?> textStream = dbClient->query(getJourneySummaryTextsQuery(sectionId));
+    return from JourneySummaryTextRow text in textStream
+        select text;
+}
+
+# Start summarising contents of a section, unless its draft is being written or some of its contents are being summarised already.
+#
+# + sectionId - The section
+# + token - Identifies this work, so an old run cannot overwrite a newer one
+# + createdBy - Email of the admin
+# + jobs - The contents to summarise, as planned
+# + return - JourneySectionMissingError, JourneyGeneratingError, JourneySummarizingError or another error, or nil
+public isolated function startJourneySummaries(int sectionId, string token, string createdBy, types:JourneySummaryJob[] jobs) returns error? {
+    transaction {
+        error? refusal = ();
+        JourneyBusyRow|error busy = dbClient->queryRow(lockJourneySectionForSummaryQuery(sectionId));
+        if busy is sql:NoRowsError {
+            refusal = error JourneySectionMissingError("That section doesn't exist any more.");
+        } else if busy is error {
+            refusal = busy;
+        } else if busy.generating != 0 {
+            refusal = error JourneyGeneratingError("The AI is writing this section. Wait for it to finish.");
+        } else if busy.summarizing != 0 {
+            refusal = error JourneySummarizingError("Contents of this section are being summarised already. Wait for that to finish.");
+        } else {
+            foreach types:JourneySummaryJob job in jobs {
+                _ = check dbClient->execute(startJourneySummaryQuery(sectionId, job, token, createdBy));
+            }
+            // What the AI reads changes, so writing again is no longer "nothing has changed".
+            _ = check dbClient->execute(clearJourneyDraftInputsQuery(sectionId));
+        }
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
+    }
+}
+
+# Record how many parts of a content have been summarised.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + partsDone - How many parts are done
+# + return - False when this work is no longer the current one (the content was unlinked, or summarised again), or an error
+public isolated function updateJourneySummaryProgress(int sectionId, int contentId, string token, int partsDone) returns boolean|error {
+    sql:ExecutionResult moved = check dbClient->execute(updateJourneySummaryProgressQuery(sectionId, contentId, token, partsDone));
+    if moved.affectedRowCount == 0 {
+        return false;
+    }
+    // The contents of the same run that are still waiting for their turn are alive too.
+    _ = check dbClient->execute(touchJourneySummariesQuery(sectionId, token));
+    return true;
+}
+
+# Keep a finished summary.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + summary - The summary
+# + return - False when this work is no longer the current one, or an error
+public isolated function saveJourneySummary(int sectionId, int contentId, string token, string summary) returns boolean|error {
+    sql:ExecutionResult saved = check dbClient->execute(saveJourneySummaryQuery(sectionId, contentId, token, summary, summary.length()));
+    return saved.affectedRowCount > 0;
+}
+
+# Record that a summary could not be made.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + message - Why, for the admin
+# + return - False when this work is no longer the current one, or an error
+public isolated function failJourneySummary(int sectionId, int contentId, string token, string message) returns boolean|error {
+    string shown = message.length() > 300 ? message.substring(0, 300) : message;
+    sql:ExecutionResult failed = check dbClient->execute(failJourneySummaryQuery(sectionId, contentId, token, shown));
+    return failed.affectedRowCount > 0;
+}
+
+# Whether a block is the contents of a "contents only" section.
+#
+# + block - A stored block
+# + return - True for a media block
+isolated function isMediaBlock(json block) returns boolean {
+    return block is map<json> && block["type"] == "media";
+}
+
+# How many contents a media block lists.
+#
+# + block - A stored block
+# + return - The number of items, zero for any other block
+isolated function mediaItemCount(json block) returns int {
+    if block is map<json> && block["type"] == "media" {
+        json items = block["items"];
+        if items is json[] {
+            return items.length();
+        }
+    }
+    return 0;
+}
+
+# Fill in, for every Library content a media block lists, what it is now: its title, address and kind. A content that is deleted, or that
+# the reader may not open, is marked unavailable for an admin and left out for anyone else, so a seller never sees (or is sent) what they
+# may not open. Links that exist only in the section are left as they are.
+#
+# + groups - The blocks of each draft or published copy, changed in place
+# + isUser - Whether the reader is not an admin
+# + return - Nil, or an error
+isolated function resolveMediaBlocks(json[][] groups, boolean isUser) returns error? {
+    int[] ids = [];
+    map<boolean> seen = {};
+    foreach json[] blocks in groups {
+        foreach json block in blocks {
+            if block is map<json> && block["type"] == "media" {
+                json items = block["items"];
+                if items is json[] {
+                    foreach json item in items {
+                        if item is map<json> && item["kind"] == "content" {
+                            json id = item["contentId"];
+                            if id is string && !seen.hasKey(id) {
+                                int|error number = int:fromString(id);
+                                if number is int {
+                                    seen[id] = true;
+                                    ids.push(number);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map<MediaContentRow> rows = {};
+    map<boolean> openable = {};
+    int chunkStart = 0;
+    while chunkStart < ids.length() {
+        int[] chunk = ids.slice(chunkStart, int:min(chunkStart + 500, ids.length()));
+        stream<MediaContentRow, sql:Error?> rowStream = dbClient->query(getMediaContentsQuery(chunk));
+        check from MediaContentRow row in rowStream
+            do {
+                rows[row.contentId.toString()] = row;
+            };
+        stream<record {|int content_id;|}, sql:Error?> openStream = dbClient->query(getOpenableContentIdsQuery(chunk, isUser));
+        check from record {|int content_id;|} row in openStream
+            do {
+                openable[row.content_id.toString()] = true;
+            };
+        chunkStart += 500;
+    }
+    foreach json[] blocks in groups {
+        foreach json block in blocks {
+            if block is map<json> && block["type"] == "media" {
+                json items = block["items"];
+                if items is json[] {
+                    json[] shown = [];
+                    foreach json item in items {
+                        if !(item is map<json>) {
+                            continue;
+                        }
+                        if item["kind"] != "content" {
+                            shown.push(item);
+                            continue;
+                        }
+                        json idValue = item["contentId"];
+                        string id = idValue is string ? idValue : "";
+                        MediaContentRow? row = rows[id];
+                        boolean available = row is MediaContentRow && openable.hasKey(id);
+                        if !available && isUser {
+                            continue;
+                        }
+                        shown.push({
+                            kind: "content",
+                            contentId: id,
+                            title: row is MediaContentRow ? (row.description ?: string `Content ${id}`) : string `Content ${id}`,
+                            link: row is MediaContentRow && available ? (row.contentLink ?: "") : "",
+                            contentType: row is MediaContentRow && available ? (row.contentType ?: "") : "",
+                            contentSubtype: row is MediaContentRow && available ? (row.contentSubType ?: "") : "",
+                            picture: row is MediaContentRow && available ? (row.thumbnail ?: "") : "",
+                            available
+                        });
+                    }
+                    block["items"] = shown;
+                }
+            }
+        }
+    }
+}
+
+# Fill in the contents of the "contents only" sections of an admin's view.
+#
+# + sections - The sections, changed in place
+# + return - Nil, or an error
+isolated function resolveAdminMedia(types:AdminJourneySection[] sections) returns error? {
+    json[][] groups = [];
+    foreach types:AdminJourneySection section in sections {
+        types:JourneyDraft? draft = section.draft;
+        if draft is types:JourneyDraft {
+            groups.push(draft.blocks);
+        }
+        types:JourneyPublished? published = section.published;
+        if published is types:JourneyPublished {
+            groups.push(published.blocks);
+        }
+    }
+    check resolveMediaBlocks(groups, false);
+}
+
+# Whether every one of the contents exists and is not deleted.
+#
+# + contentIds - The contents
+# + return - True when they all do, or an error
+public isolated function allContentsExist(int[] contentIds) returns boolean|error {
+    if contentIds.length() == 0 {
+        return true;
+    }
+    int live = check dbClient->queryRow(countLiveContentsQuery(contentIds));
+    return live == contentIds.length();
+}
+
+# Save the contents of a "contents only" section as its new draft. With a draft already there, the one before it is kept for one undo,
+# and the save is refused when the draft is not the one the admin looked at.
+#
+# + sectionId - The section
+# + generatedAt - When the draft the admin looked at was generated, or nil when there was none
+# + blocks - The block, as JSON text
+# + editedBy - Email of the admin
+# + return - JourneySectionMissingError, JourneyStaleDraftError when the draft changed, or another error, or nil
+public isolated function saveMediaDraft(int sectionId, string? generatedAt, string blocks, string editedBy) returns error? {
+    if generatedAt is string {
+        return saveEditedJourneyDraft(sectionId, generatedAt, blocks, editedBy);
+    }
+    _ = check requireJourneySection(sectionId);
+    sql:ExecutionResult saved = check dbClient->execute(saveFirstMediaDraftQuery(sectionId, blocks, editedBy));
+    if saved.affectedRowCount == 0 {
+        return error JourneyStaleDraftError("The draft changed since you opened it.");
+    }
+}
+
+# How a section is shown.
+#
+# + sectionId - The section
+# + return - The format, nothing when the section is not there, or an error
+public isolated function getJourneySectionFormat(int sectionId) returns string?|error {
+    record {|string format;|}|error row = dbClient->queryRow(getJourneySectionFormatQuery(sectionId));
+    if row is sql:NoRowsError {
+        return ();
+    }
+    if row is error {
+        return row;
+    }
+    return row.format;
 }

@@ -1265,3 +1265,222 @@ public type StaleHomeLayoutError distinct error;
 
 # A quick link or card of a Home layout opens a page that does not exist any more.
 public type MissingHomePageError distinct error;
+
+# A journey section as stored, with the status the database works out.
+public type JourneySectionRow record {|
+    # The section
+    @sql:Column {name: "section_id"}
+    int sectionId;
+    # Its stage
+    string stage;
+    # Its title
+    string title;
+    # Place within its stage
+    @sql:Column {name: "sort_order"}
+    int sortOrder;
+    # The draft blocks, as JSON text
+    @sql:Column {name: "draft_blocks"}
+    string? draftBlocks;
+    # The draft sources, as JSON text
+    @sql:Column {name: "draft_sources"}
+    string? draftSources;
+    # Who generated the draft
+    @sql:Column {name: "draft_generated_by"}
+    string? draftGeneratedBy;
+    # When the draft was generated
+    @sql:Column {name: "draft_generated_at"}
+    string? draftGeneratedAt;
+    # The published blocks, as JSON text
+    @sql:Column {name: "published_blocks"}
+    string? publishedBlocks;
+    # The published sources, as JSON text
+    @sql:Column {name: "published_sources"}
+    string? publishedSources;
+    # Who published it
+    @sql:Column {name: "published_by"}
+    string? publishedBy;
+    # When it was published
+    @sql:Column {name: "published_at"}
+    string? publishedAt;
+    # empty, draft or published
+    string status;
+    # 1 when a linked content changed or was deleted after the draft was written
+    @sql:Column {name: "out_of_date"}
+    int outOfDate;
+    # How the section is shown
+    string format;
+    # The author instruction it was last written with
+    string? prompt;
+    # 1 when the sources are shown under each part
+    @sql:Column {name: "show_sources"}
+    int showSources;
+    # 1 when the draft before the latest one is kept
+    @sql:Column {name: "can_undo"}
+    int canUndo;
+    # idle, generating or failed (a writing that never finished counts as failed)
+    @sql:Column {name: "generation_status"}
+    string generationStatus;
+    # Why the last writing failed
+    @sql:Column {name: "generation_error"}
+    string? generationError;
+    # The contents the last writing could not use, as JSON text
+    @sql:Column {name: "generation_problems"}
+    string? generationProblems;
+    # When the current writing started
+    @sql:Column {name: "generation_started_at"}
+    string? generationStartedAt;
+    # The published setting for showing sources, 1 or 0, when published
+    @sql:Column {name: "published_show_sources"}
+    int? publishedShowSources;
+|};
+
+# Where a content is now: the page it is on and its section.
+public type ContentLocationRow record {|
+    # The content
+    @sql:Column {name: "content_id"}
+    int contentId;
+    # The path of its page
+    @sql:Column {name: "route_path"}
+    string routePath;
+    # Its section, when it has one
+    @sql:Column {name: "section_id"}
+    int? sectionId;
+|};
+
+# A content linked to a journey section.
+public type JourneyLinkRow record {|
+    # The section
+    @sql:Column {name: "section_id"}
+    int sectionId;
+    # The content
+    @sql:Column {name: "content_id"}
+    int contentId;
+    # Its title
+    string title;
+|};
+
+# A product page.
+public type JourneyProductRow record {|
+    # The page
+    @sql:Column {name: "route_id"}
+    int routeId;
+    # Its name
+    string name;
+    # Its address
+    string path;
+|};
+
+# A published journey section, as sellers get it.
+public type JourneyPublishedRow record {|
+    # The section
+    @sql:Column {name: "section_id"}
+    int sectionId;
+    # The product page
+    @sql:Column {name: "route_id"}
+    int routeId;
+    # Its stage
+    string stage;
+    # Its title
+    string title;
+    # How it is shown: "media" for a contents-only section
+    string format;
+    # The published blocks, as JSON text
+    @sql:Column {name: "published_blocks"}
+    string publishedBlocks;
+    # The published sources, as JSON text
+    @sql:Column {name: "published_sources"}
+    string publishedSources;
+    # 1 when sellers see the sources under each part
+    @sql:Column {name: "published_show_sources"}
+    int? publishedShowSources;
+|};
+
+# There is no earlier draft to go back to.
+public type JourneyNothingToUndoError distinct error;
+
+# A Library content as a "contents only" section shows it.
+public type MediaContentRow record {|
+    @sql:Column {name: "content_id"}
+    int contentId;
+    string? description;
+    @sql:Column {name: "content_link"}
+    string? contentLink;
+    @sql:Column {name: "content_type"}
+    string? contentType;
+    @sql:Column {name: "content_sub_type"}
+    string? contentSubType;
+    string? thumbnail;
+|};
+
+# The AI is writing the section's draft, so its contents can't be summarised now.
+public type JourneyGeneratingError distinct error;
+
+# Contents of the section are being summarised already.
+public type JourneySummarizingError distinct error;
+
+# A summary of a linked content, as the admin screen shows it.
+public type JourneySummaryRow record {|
+    @sql:Column {name: "section_id"}
+    int sectionId;
+    @sql:Column {name: "content_id"}
+    int contentId;
+    string status;
+    @sql:Column {name: "source_chars"}
+    int? sourceChars;
+    @sql:Column {name: "summary_chars"}
+    int? summaryChars;
+    @sql:Column {name: "target_chars"}
+    int? targetChars;
+    @sql:Column {name: "parts_done"}
+    int partsDone;
+    @sql:Column {name: "parts_total"}
+    int partsTotal;
+    @sql:Column {name: "error_message"}
+    string? errorMessage;
+|};
+
+# What the backend holds of a summary that is ready, without its text.
+public type JourneySummaryMetaRow record {|
+    @sql:Column {name: "content_id"}
+    int contentId;
+    @sql:Column {name: "source_hash"}
+    string sourceHash;
+    @sql:Column {name: "summary_chars"}
+    int summaryChars;
+|};
+
+# A summary that is ready, with its text.
+public type JourneySummaryTextRow record {|
+    @sql:Column {name: "content_id"}
+    int contentId;
+    @sql:Column {name: "source_hash"}
+    string sourceHash;
+    string summary;
+|};
+
+# Whether a section is busy: its draft is being written, and how many of its contents are being summarised.
+public type JourneyBusyRow record {|
+    int generating;
+    int summarizing;
+|};
+
+# The page is not a live product page.
+public type JourneyProductMissingError distinct error;
+
+# The stage already has the most sections.
+public type JourneyStageFullError distinct error;
+
+# The journey section does not exist (any more).
+public type JourneySectionMissingError distinct error;
+
+# The sections sent for a new order are not exactly the sections of the stage.
+public type JourneyOrderMismatchError distinct error;
+
+# A content to link does not exist (any more).
+public type JourneyContentMissingError distinct error;
+
+# The section has no draft to publish.
+public type JourneyNoDraftError distinct error;
+
+# The draft was generated again since the admin looked at it.
+public type JourneyStaleDraftError distinct error;

@@ -920,3 +920,326 @@ public type HomeUsage record {|
     # One line for each quick link or card that would be removed
     string[] items;
 |};
+
+# One of the ten fixed stages of a Sales Journey.
+public type JourneyStage "product"|"problems"|"icp"|"positioning"|"discovery"|"stories"|"plays"|"battlecards"|"pricing"|"certify";
+
+# How a journey section is shown: one of the eleven fixed AI formats, or "media" (no AI text: the contents, Library contents or links, the
+# admin chose, shown large).
+public type JourneyFormat "text"|"cards-static"|"cards-flip"|"cards-filter"|"tabs"|"steps-deck"|"steps-stepper"|"accordion"|"table"|"callout"|"quiz"|"media";
+
+# A content linked to a journey section.
+public type JourneyContentRef record {|
+    # The content
+    int contentId;
+    # Its title
+    string title;
+|};
+
+# A content a section's text was written from.
+public type JourneySource record {|
+    # The content id, as the Smart Search service gives it
+    string contentId;
+    # Its title when the text was written
+    string title;
+    # Whether only the first part of a long content was used
+    boolean truncated;
+    # The path of the page the content is on now, when the reader can open it there
+    string path?;
+    # The section of that page the content is in
+    int sectionId?;
+    # Whether the text was written from a summary of the content, because the contents were too long together
+    boolean summarized?;
+|};
+
+# The latest AI text of a section, not yet shown to sellers unless it is also published.
+public type JourneyDraft record {|
+    # The blocks, exactly as the Smart Search service wrote them
+    json[] blocks;
+    # The contents the blocks were written from; source 1 is the first
+    JourneySource[] sources;
+    # Email of the admin who generated it
+    string generatedBy;
+    # When it was generated
+    string generatedAt;
+|};
+
+# The text of a section that sellers see.
+public type JourneyPublished record {|
+    # The blocks
+    json[] blocks;
+    # The contents the blocks were written from
+    JourneySource[] sources;
+    # Email of the admin who published it
+    string publishedBy;
+    # When it was published
+    string publishedAt;
+    # Whether sellers see the sources under each part
+    boolean showSources;
+|};
+
+# A journey section as an admin sees it.
+public type AdminJourneySection record {|
+    # The section
+    int sectionId;
+    # Its stage
+    string stage;
+    # Its title
+    string title;
+    # Place within its stage, from 0
+    int sortOrder;
+    # The live contents linked to it
+    JourneyContentRef[] contents;
+    # empty: nothing written; draft: a draft that is not the published text; published: the published text is the latest draft
+    "empty"|"draft"|"published" status;
+    # A linked content changed or was deleted after the draft was written
+    boolean outOfDate;
+    # The linked contents are not the ones the draft was written from
+    boolean linksChanged;
+    # How the section is shown
+    JourneyFormat format;
+    # The author instruction it was last written with
+    string? prompt;
+    # Whether the sources are shown under each part
+    boolean showSources;
+    # The draft before the latest one is kept, so the latest can be undone
+    boolean canUndo;
+    # Whether the AI is writing the draft now, and how the last writing went
+    JourneyGeneration generation;
+    # The summaries of linked contents that were too long to be read whole
+    JourneySummaryInfo[] summaries;
+    # The latest draft, if any
+    JourneyDraft? draft;
+    # What sellers see, if published
+    JourneyPublished? published;
+|};
+
+# A summary of a linked content that is too long, as an admin sees it.
+public type JourneySummaryInfo record {|
+    # The content
+    int contentId;
+    # summarizing: being made now; ready: it can be used; failed: it could not be made
+    "summarizing"|"ready"|"failed" status;
+    # How long the content is, in characters
+    int? sourceChars;
+    # How long the summary is, in characters
+    int? summaryChars;
+    # How long the summary was allowed to be
+    int? targetChars;
+    # How many parts have been summarised, of how many
+    int partsDone;
+    int partsTotal;
+    # Why it could not be made
+    string? errorMessage;
+|};
+
+# One linked content in the size check of a section.
+public type JourneySizeContent record {|
+    int contentId;
+    string title;
+    # How long its text is, in characters
+    int chars;
+    # full: no summary; summarized: a summary made from the text as it is now; stale: a summary of an older text, not used
+    "full"|"summarized"|"stale" state;
+    # How much of the limit it takes now
+    int effectiveChars;
+    # The least a summary of it may be
+    int minChars;
+    # Whether it is short enough to be summarised
+    boolean canSummarize;
+|};
+
+# How long the linked contents of a section are together, and whether the model can be given them.
+public type JourneySizePlan record {|
+    # The most characters the model is given for a section
+    int 'limit;
+    # All the contents, in full
+    int fullTotal;
+    # What the model would be given now: summaries stand in for the contents that have one, when the contents do not fit whole
+    int effectiveTotal;
+    # Whether summaries are used because the contents do not fit whole
+    boolean usesSummaries;
+    # Whether the model can be given them now
+    boolean fits;
+    # Each content
+    JourneySizeContent[] contents;
+|};
+
+# The contents an admin chose to summarise.
+public type JourneySummarizePayload record {|
+    int[] contentIds;
+|};
+
+# One content to be summarised, as planned.
+public type JourneySummaryJob record {|
+    int contentId;
+    # The hash of the text the plan was made from
+    string sourceHash;
+    int sourceChars;
+    # How long the summary may be
+    int targetChars;
+    # In how many parts it is summarised
+    int parts;
+|};
+
+# How the writing of a section's draft stands.
+public type JourneyGeneration record {|
+    # idle: nothing is being written; generating: the AI is writing now; failed: the last writing did not give a draft
+    "idle"|"generating"|"failed" status;
+    # Why it failed
+    string? errorMessage;
+    # The linked contents it could not use, with the reasons
+    JourneyProblem[]? problems;
+    # When the current writing started
+    string? startedAt;
+|};
+
+# The journey of a product page as an admin sees it.
+public type AdminJourney record {|
+    # The product page
+    int routeId;
+    # Its name
+    string productName;
+    # Every section, by stage and then place
+    AdminJourneySection[] sections;
+|};
+
+# What an admin sends to add a section.
+public type JourneyNewSection record {|
+    # The stage to add it to
+    JourneyStage stage;
+    # Its title
+    string title;
+    # How it is shown
+    JourneyFormat format = "text";
+    # The author instruction to write it with
+    string? prompt = ();
+    # Whether the sources are shown under each part
+    boolean showSources = true;
+|};
+
+# What an admin sends to change a section's settings; what is left out stays as it is.
+public type JourneySettings record {|
+    # The new title
+    string title?;
+    # How it is shown
+    JourneyFormat format?;
+    # The author instruction; an empty one clears it
+    string? prompt?;
+    # Whether the sources are shown under each part
+    boolean showSources?;
+|};
+
+# What an admin sends to have a section written.
+public type JourneyGeneratePayload record {|
+    # The author instruction for this writing
+    string? prompt = ();
+    # Revise the current draft as the instruction asks, instead of writing a new one
+    boolean edit = false;
+    # The admin confirmed writing again although nothing changed since the last draft
+    boolean confirm = false;
+|};
+
+# What an admin sends to save their own edit of a draft.
+public type JourneyDraftEdit record {|
+    # The edited block
+    json block;
+    # When the draft the admin edited was generated: the server refuses if the draft has changed since
+    string generatedAt;
+|};
+
+# One content an admin puts in a "contents only" section: a Library content, or a link that exists only in that section.
+public type JourneyMediaItem record {|
+    # content: a Library content (by id); link: an address with a title
+    "content"|"link" kind;
+    # The Library content, for kind content
+    int contentId?;
+    # What the link is called, for kind link
+    string title?;
+    # The address (https), for kind link
+    string link?;
+    # The cover picture shown when the link can't be framed: a library picture ("scene:" and its name) or an https address; nothing is the default
+    string picture?;
+|};
+
+# What an admin sends to save the contents of a "contents only" section as its new draft.
+public type JourneyMediaPayload record {|
+    # The contents, in the order they are shown
+    JourneyMediaItem[] items;
+    # When the draft the admin looked at was generated; nil when there is no draft yet. The server refuses if the draft changed since.
+    string? generatedAt = ();
+|};
+
+# What an admin sends to put the sections of a stage in a new order.
+public type JourneyOrder record {|
+    # The stage
+    JourneyStage stage;
+    # Every section of the stage, in the new order
+    int[] sectionIds;
+|};
+
+# What an admin sends to set the contents linked to a section.
+public type JourneyContentsPayload record {|
+    # The contents, in order
+    int[] contentIds;
+|};
+
+# What an admin sends to publish the draft they looked at.
+public type JourneyPublishPayload record {|
+    # The generatedAt of that draft
+    string generatedAt;
+|};
+
+# A linked content the section could not be written from.
+public type JourneyProblem record {|
+    # The content
+    int contentId;
+    # Its title
+    string title;
+    # Why, in the words of the Smart Search index
+    string message;
+|};
+
+# One section a seller can read.
+public type SellerJourneySection record {|
+    # The section
+    int sectionId;
+    # Its title
+    string title;
+    # The published blocks
+    json[] blocks;
+    # The contents the blocks were written from
+    JourneySource[] sources;
+    # Whether the sources are shown under each part
+    boolean showSources;
+|};
+
+# The sections of one stage that a seller can read.
+public type SellerJourneyStage record {|
+    # The stage
+    string stage;
+    # Its sections, in order
+    SellerJourneySection[] sections;
+|};
+
+# The journey of a product page as a seller sees it.
+public type SellerJourney record {|
+    # The product page
+    int routeId;
+    # Its name
+    string name;
+    # The stages that have a section to read, in order
+    SellerJourneyStage[] stages;
+|};
+
+# A product page in the list of journeys.
+public type JourneyProduct record {|
+    # The product page
+    int routeId;
+    # Its name
+    string name;
+    # Its address
+    string path;
+    # How many published sections the person may read
+    int publishedSections;
+|};

@@ -26,6 +26,7 @@ import pitstop.types;
 import ballerina/http;
 import ballerina/log;
 import ballerina/time;
+import ballerina/uuid;
 
 configurable int recentContentsLimit = 6;
 configurable int suggestedContentsLimit = 12;
@@ -4653,6 +4654,13 @@ service http:InterceptableService / on new http:Listener(9090) {
             };
         }
 
+        // Only public addresses are visited: not this machine, other services, private networks or the cloud machine's own settings.
+        if !isSafeToVisit(url) {
+            return <types:PreviewStatusResponse>{
+                body: { status: "BROKEN", reason: "This address can't be checked." }
+            };
+        }
+
         http:Client|error targetClient = new (url, {
             timeout: 15.0
         });
@@ -4678,7 +4686,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                 };
             } else {
                 return <types:PreviewStatusResponse>{
-                    body: { status: "BROKEN", reason: "RemoteConnectError/Network Error: " + response.message() }
+                    body: { status: "BROKEN", reason: "The site could not be reached." }
                 };
             }
         }
@@ -5237,6 +5245,704 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
         return http:NO_CONTENT;
     }
+
+    # List the product pages that have a Sales Journey, each with how many published sections the caller can read.
+    #
+    # + ctx - Request context
+    # + return - The product pages or error
+    resource function get journey/products(http:RequestContext ctx)
+        returns types:JourneyProduct[]|http:InternalServerError {
+
+        boolean|http:InternalServerError isUser = journeyCallerIsUser(ctx);
+        if isUser is http:InternalServerError {
+            return isUser;
+        }
+        types:JourneyProduct[]|error products = database:getSellerJourneyProducts(isUser);
+        if products is error {
+            string customError = "Error while fetching the sales journeys";
+            log:printError(customError, products);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return products;
+    }
+
+    # Get the Sales Journey of a product page: the published sections the caller can open every content of.
+    #
+    # + ctx - Request context
+    # + routeId - The product page
+    # + return - The journey, 404 when the page is not a product page the caller may see, or error
+    resource function get journey/products/[int routeId](http:RequestContext ctx)
+        returns types:SellerJourney|http:NotFound|http:InternalServerError {
+
+        boolean|http:InternalServerError isUser = journeyCallerIsUser(ctx);
+        if isUser is http:InternalServerError {
+            return isUser;
+        }
+        types:SellerJourney|error? journey = database:getSellerJourney(routeId, isUser);
+        if journey is error {
+            string customError = "Error while fetching the sales journey";
+            log:printError(customError, journey);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if journey is () {
+            return <http:NotFound>{body: {message: "That product has no sales journey."}};
+        }
+        return journey;
+    }
+
+    # Get the Sales Journey of a product page as an admin sees it, with drafts (admin only).
+    #
+    # + ctx - Request context
+    # + routeId - The product page
+    # + return - The journey, 404 when the page is not a product page, or error
+    resource function get admin/journey/products/[int routeId](http:RequestContext ctx)
+        returns types:AdminJourney|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        types:AdminJourney|error? journey = database:getAdminJourney(routeId);
+        if journey is error {
+            string customError = "Error while fetching the sales journey";
+            log:printError(customError, journey);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if journey is () {
+            return <http:NotFound>{body: {message: "That page is not a product page."}};
+        }
+        return journey;
+    }
+
+    # Add a section to a stage of a product page's journey (admin only).
+    #
+    # + ctx - Request context
+    # + routeId - The product page
+    # + payload - The stage and the section title
+    # + return - The new section, or an error
+    resource function post admin/journey/products/[int routeId]/sections(http:RequestContext ctx,
+            @http:Payload types:JourneyNewSection payload)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        string title = payload.title.trim();
+        string? invalidTitle = invalidJourneyTitle(title);
+        if invalidTitle is string {
+            return <http:BadRequest>{body: {message: invalidTitle}};
+        }
+        string? prompt = cleanedJourneyPrompt(payload.prompt);
+        string? invalidPrompt = invalidJourneyPrompt(prompt);
+        if invalidPrompt is string {
+            return <http:BadRequest>{body: {message: invalidPrompt}};
+        }
+        // A "contents only" section has no AI text, so no instruction and no sources to show.
+        boolean isMedia = payload.format == "media";
+        int|error created = database:createJourneySection(routeId, payload.stage, title, payload.format, isMedia ? () : prompt,
+            isMedia ? false : payload.showSources, admin);
+        if created is database:JourneyProductMissingError {
+            return <http:BadRequest>{body: {message: "That page is not a product page."}};
+        }
+        if created is database:JourneyStageFullError {
+            return <http:BadRequest>{body: {message: string `A stage can have at most ${database:JOURNEY_MAX_SECTIONS_PER_STAGE} sections.`}};
+        }
+        if created is error {
+            string customError = "Error while adding the section";
+            log:printError(customError, created);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return journeySectionAnswer(created);
+    }
+
+    # Put the sections of a stage in a new order (admin only).
+    #
+    # + ctx - Request context
+    # + routeId - The product page
+    # + payload - The stage and every section of it, in the new order
+    # + return - Success or an error
+    resource function put admin/journey/products/[int routeId]/'order(http:RequestContext ctx,
+            @http:Payload types:JourneyOrder payload)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:Conflict|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        error? saved = database:reorderJourneySections(routeId, payload.stage, payload.sectionIds);
+        if saved is database:JourneyProductMissingError {
+            return <http:BadRequest>{body: {message: "That page is not a product page."}};
+        }
+        if saved is database:JourneyOrderMismatchError {
+            return <http:Conflict>{body: {message: "The sections of this stage changed. Reload, then try again."}};
+        }
+        if saved is error {
+            string customError = "Error while changing the order of the sections";
+            log:printError(customError, saved);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return http:OK;
+    }
+
+    # Rename a journey section (admin only).
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - What to change: the title, the format, the author instruction, whether sources show
+    # + return - The section, or an error
+    resource function put admin/journey/sections/[int sectionId](http:RequestContext ctx,
+            @http:Payload types:JourneySettings payload)
+        returns types:AdminJourneySection|http:Forbidden|http:BadRequest|http:NotFound|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        string?|error currentFormat = database:getJourneySectionFormat(sectionId);
+        if currentFormat is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, currentFormat);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if currentFormat is () {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        boolean isMediaSection = currentFormat == "media";
+        types:JourneyFormat? wantedFormat = payload?.format;
+        if wantedFormat is types:JourneyFormat && (wantedFormat == "media") != isMediaSection {
+            return <http:BadRequest>{body: {message: "A section can't change between AI text and contents only. Add a new section instead."}};
+        }
+        types:JourneySettings settings = {};
+        string? newTitle = payload?.title;
+        if newTitle is string {
+            string title = newTitle.trim();
+            string? invalidTitle = invalidJourneyTitle(title);
+            if invalidTitle is string {
+                return <http:BadRequest>{body: {message: invalidTitle}};
+            }
+            settings.title = title;
+        }
+        if !isMediaSection && payload.hasKey("prompt") {
+            string? prompt = cleanedJourneyPrompt(payload?.prompt);
+            string? invalidPrompt = invalidJourneyPrompt(prompt);
+            if invalidPrompt is string {
+                return <http:BadRequest>{body: {message: invalidPrompt}};
+            }
+            settings.prompt = prompt ?: "";
+        }
+        types:JourneyFormat? newFormat = payload?.format;
+        if newFormat is types:JourneyFormat {
+            settings.format = newFormat;
+        }
+        boolean? newShowSources = payload?.showSources;
+        if !isMediaSection && newShowSources is boolean {
+            settings.showSources = newShowSources;
+        }
+        error? saved = database:updateJourneySettings(sectionId, settings);
+        if saved is error {
+            return journeyChangeFailed(saved, "Error while changing the section");
+        }
+        return journeySectionOrNotFound(sectionId);
+    }
+
+    # Delete a journey section (admin only).
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + return - Success or an error
+    resource function delete admin/journey/sections/[int sectionId](http:RequestContext ctx)
+        returns http:Ok|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        error? deleted = database:deleteJourneySection(sectionId);
+        if deleted is error {
+            return journeyChangeFailed(deleted, "Error while deleting the section");
+        }
+        return http:OK;
+    }
+
+    # Set the contents linked to a journey section (admin only).
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - The contents, in order; none clears them
+    # + return - The section, or an error
+    resource function put admin/journey/sections/[int sectionId]/contents(http:RequestContext ctx,
+            @http:Payload types:JourneyContentsPayload payload)
+        returns types:AdminJourneySection|http:Forbidden|http:BadRequest|http:NotFound|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        string?|error sectionFormat = database:getJourneySectionFormat(sectionId);
+        if sectionFormat is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, sectionFormat);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if sectionFormat == "media" {
+            return <http:BadRequest>{body: {message: "This section shows contents the admin chose: it has no AI text, so there are no sources to choose."}};
+        }
+        int[] contentIds = payload.contentIds;
+        map<boolean> seen = {};
+        foreach int contentId in contentIds {
+            if contentId < 1 || seen.hasKey(contentId.toString()) {
+                return <http:BadRequest>{body: {message: "Pick each content once."}};
+            }
+            seen[contentId.toString()] = true;
+        }
+        if contentIds.length() > database:JOURNEY_MAX_LINKED_CONTENTS {
+            return <http:BadRequest>{body: {message: string `A section can use at most ${database:JOURNEY_MAX_LINKED_CONTENTS} contents.`}};
+        }
+        error? saved = database:setJourneySectionContents(sectionId, contentIds);
+        if saved is database:JourneyContentMissingError {
+            return <http:BadRequest>{body: {message: "A content you picked doesn't exist any more."}};
+        }
+        if saved is error {
+            return journeyChangeFailed(saved, "Error while linking the contents");
+        }
+        return journeySectionOrNotFound(sectionId);
+    }
+
+    # Start writing a journey section's draft in the background (admin only). The answer comes at once, and the draft is saved when the
+    # writing is done, even if the admin has left the page. With `edit`, the current draft is revised as the instruction asks.
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - The author instruction, and whether to revise the current draft
+    # + return - The section, now being written, or an error
+    resource function post admin/journey/sections/[int sectionId]/generate(http:RequestContext ctx,
+            @http:Payload types:JourneyGeneratePayload payload)
+        returns http:Accepted|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:InternalServerError|
+        http:ServiceUnavailable {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        if !smartsearch:isSmartSearchEnabled() {
+            return <http:ServiceUnavailable>{body: {message: "Smart Search is switched off, so sections can't be written."}};
+        }
+        types:AdminJourneySection|error? section = database:getAdminJourneySection(sectionId);
+        if section is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, section);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if section is () {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if section.format == "media" {
+            return <http:BadRequest>{body: {message: "This section shows contents the admin chose: it has no AI text."}};
+        }
+        if section.contents.length() == 0 {
+            return <http:BadRequest>{body: {message: "Link at least one content to this section first."}};
+        }
+        string? prompt = cleanedJourneyPrompt(payload.prompt);
+        string? invalidPrompt = invalidJourneyPrompt(prompt);
+        if invalidPrompt is string {
+            return <http:BadRequest>{body: {message: invalidPrompt}};
+        }
+        json current = ();
+        if payload.edit {
+            types:JourneyDraft? draft = section.draft;
+            if draft is () || draft.blocks.length() == 0 {
+                return <http:BadRequest>{body: {message: "There is no draft to change yet. Write one first."}};
+            }
+            if prompt is () {
+                return <http:BadRequest>{body: {message: "Say what to change."}};
+            }
+            current = draft.blocks[0];
+        }
+        map<string> titles = {};
+        int[] contentIds = [];
+        foreach types:JourneyContentRef content in section.contents {
+            titles[content.contentId.toString()] = content.title;
+            contentIds.push(content.contentId);
+        }
+        // A revision's instruction is only for that revision; the section keeps the brief it was written with. A new writing with no
+        // instruction of its own uses that brief.
+        string? briefToKeep = payload.edit ? () : prompt;
+        string? instruction = payload.edit ? prompt : (prompt ?: section.prompt);
+        // A new writing with the same format and instruction as the last draft, from the same contents, would give almost the same section: the admin confirms first.
+        string? inputs = payload.edit ? () : string `${section.format}:${instruction ?: ""}`;
+        if inputs is string && !payload.confirm && section.draft is types:JourneyDraft && !section.outOfDate && !section.linksChanged {
+            string?|error lastInputs = database:getJourneyDraftInputs(sectionId);
+            if lastInputs is error {
+                log:printError("Error while reading what the draft was written with", lastInputs);
+            } else if lastInputs == inputs {
+                return <http:Conflict>{body: {code: "unchanged", message: "Nothing has changed since the last draft, so writing again would give almost the same section."}};
+            }
+        }
+        // Contents that together are too long are never cut: the admin is asked which to summarise, and nothing is written (or paid for) until then.
+        smartsearch:JourneySummaryText[]|http:Conflict|http:ServiceUnavailable|http:InternalServerError summaries =
+            checkJourneySize(sectionId, contentIds, smartsearch:userJwtOf(ctx));
+        if summaries is http:Conflict|http:ServiceUnavailable|http:InternalServerError {
+            return summaries;
+        }
+        string token = uuid:createType4AsString();
+        boolean|error started = database:startJourneyGeneration(sectionId, token, briefToKeep);
+        if started is database:JourneySectionMissingError {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if started is error {
+            string customError = "Error while starting to write the section";
+            log:printError(customError, started);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if !started {
+            types:JourneySummaryInfo[]|error working = database:getJourneySummaries(sectionId);
+            if working is types:JourneySummaryInfo[] {
+                foreach types:JourneySummaryInfo info in working {
+                    if info.status == "summarizing" {
+                        return <http:Conflict>{body: {code: "summarizing", message: "Contents of this section are being summarised. Wait for that to finish."}};
+                    }
+                }
+            }
+            return <http:Conflict>{body: {message: "This section is being written already. Wait for it to finish."}};
+        }
+        // The writing goes on without the request: the draft is saved when it is done, even if the admin has left.
+        _ = start runJourneyGeneration(sectionId, token, section.title, contentIds.cloneReadOnly(), titles.cloneReadOnly(),
+            section.format, instruction ?: "", current.cloneReadOnly(), smartsearch:userJwtOf(ctx), admin, inputs, summaries.cloneReadOnly());
+        types:AdminJourneySection|error? updated = database:getAdminJourneySection(sectionId);
+        if updated is types:AdminJourneySection {
+            return <http:Accepted>{body: updated};
+        }
+        return <http:Accepted>{body: section};
+    }
+
+    # How long the contents linked to a journey section are together, and whether the AI can be given them (admin only). No AI is used.
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + return - The sizes, largest content first is for the app to sort, or an error
+    resource function get admin/journey/sections/[int sectionId]/size(http:RequestContext ctx)
+        returns types:JourneySizePlan|http:Forbidden|http:BadRequest|http:NotFound|http:ServiceUnavailable|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        if !smartsearch:isSmartSearchEnabled() {
+            return <http:ServiceUnavailable>{body: {message: "Smart Search is switched off, so the contents can't be checked."}};
+        }
+        types:AdminJourneySection|error? section = database:getAdminJourneySection(sectionId);
+        if section is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, section);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if section is () {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if section.format == "media" {
+            return <http:BadRequest>{body: {message: "This section shows contents the admin chose: it has no AI text."}};
+        }
+        if section.contents.length() == 0 {
+            return <http:BadRequest>{body: {message: "Link at least one content to this section first."}};
+        }
+        int[] contentIds = from types:JourneyContentRef content in section.contents
+            select content.contentId;
+        smartsearch:JourneyPlan|smartsearch:JourneyWriteRefused|http:ServiceUnavailable|http:InternalServerError plan =
+            loadJourneyPlan(sectionId, contentIds, (), smartsearch:userJwtOf(ctx));
+        if plan is http:ServiceUnavailable|http:InternalServerError {
+            return plan;
+        }
+        if plan is smartsearch:JourneyWriteRefused {
+            return <http:BadRequest>{body: {message: "Some linked contents have no text to read yet, so their length isn't known. Fix them, or take them out, first."}};
+        }
+        types:JourneySizePlan|error answer = journeySizePlanFrom(plan);
+        if answer is error {
+            string customError = "Error while reading the size of the contents";
+            log:printError(customError, answer);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        return answer;
+    }
+
+    # Summarise some of the contents linked to a journey section, because together they are too long (admin only). The AI does it in the
+    # background, part by part, and the summaries are used in place of the full text when the section is written.
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - The contents to summarise
+    # + return - The section, which now shows the summaries being made, or an error
+    resource function post admin/journey/sections/[int sectionId]/summarize(http:RequestContext ctx,
+            @http:Payload types:JourneySummarizePayload payload)
+        returns http:Accepted|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:ServiceUnavailable|
+        http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        if !smartsearch:isSmartSearchEnabled() {
+            return <http:ServiceUnavailable>{body: {message: "Smart Search is switched off, so contents can't be summarised."}};
+        }
+        types:AdminJourneySection|error? section = database:getAdminJourneySection(sectionId);
+        if section is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, section);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if section is () {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if section.format == "media" {
+            return <http:BadRequest>{body: {message: "This section shows contents the admin chose: it has no AI text."}};
+        }
+        map<boolean> linked = {};
+        int[] contentIds = [];
+        foreach types:JourneyContentRef content in section.contents {
+            linked[content.contentId.toString()] = true;
+            contentIds.push(content.contentId);
+        }
+        int[] chosen = [];
+        map<boolean> seen = {};
+        foreach int id in payload.contentIds {
+            if !linked.hasKey(id.toString()) {
+                return <http:BadRequest>{body: {message: "Choose contents that are linked to this section."}};
+            }
+            if !seen.hasKey(id.toString()) {
+                seen[id.toString()] = true;
+                chosen.push(id);
+            }
+        }
+        if chosen.length() == 0 {
+            return <http:BadRequest>{body: {message: "Choose at least one content to summarise."}};
+        }
+        smartsearch:JourneyPlan|smartsearch:JourneyWriteRefused|http:ServiceUnavailable|http:InternalServerError plan =
+            loadJourneyPlan(sectionId, contentIds, chosen, smartsearch:userJwtOf(ctx));
+        if plan is http:ServiceUnavailable|http:InternalServerError {
+            return plan;
+        }
+        if plan is smartsearch:JourneyWriteRefused {
+            return <http:BadRequest>{body: {message: "Some linked contents have no text to read yet. Fix them, or take them out, first."}};
+        }
+        smartsearch:JourneyPlanSummarize? choice = plan.summarize;
+        if choice is () || !choice.feasible {
+            string? reason = choice is () ? () : choice.reason;
+            return <http:BadRequest>{body: {message: reason ?: "These contents can't be summarised to fit. Choose others."}};
+        }
+        map<smartsearch:JourneyPlanContent> byId = {};
+        foreach smartsearch:JourneyPlanContent content in plan.contents {
+            byId[content.contentId] = content;
+        }
+        types:JourneySummaryJob[] jobs = [];
+        foreach [string, int] [contentId, target] in choice.targets.entries() {
+            smartsearch:JourneyPlanContent? content = byId[contentId];
+            int? parts = choice.parts[contentId];
+            int|error id = int:fromString(contentId);
+            if content is () || parts is () || id is error || !linked.hasKey(contentId) {
+                string customError = "Error while planning the summaries";
+                log:printError(customError, contentId = contentId);
+                return <http:InternalServerError>{body: {message: customError}};
+            }
+            jobs.push({contentId: id, sourceHash: content.hash, sourceChars: content.chars, targetChars: target, parts});
+        }
+        string token = uuid:createType4AsString();
+        error? started = database:startJourneySummaries(sectionId, token, admin, jobs);
+        if started is database:JourneySectionMissingError {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if started is database:JourneyGeneratingError|database:JourneySummarizingError {
+            return <http:Conflict>{body: {message: started.message()}};
+        }
+        if started is error {
+            string customError = "Error while starting to summarise";
+            log:printError(customError, started);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        // The summarising goes on without the request: the summaries are kept when they are done, even if the admin has left.
+        _ = start runJourneySummaries(sectionId, token, jobs.cloneReadOnly(), smartsearch:userJwtOf(ctx));
+        types:AdminJourneySection|error? updated = database:getAdminJourneySection(sectionId);
+        if updated is types:AdminJourneySection {
+            return <http:Accepted>{body: updated};
+        }
+        return <http:Accepted>{body: section};
+    }
+
+    # Save the contents of a "contents only" section as its new draft (admin only). The contents are Library contents and links that exist
+    # only in this section. No AI is used.
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - The contents in order, and when the draft the admin looked at was generated (nothing when there was none)
+    # + return - The section, or an error; 409 when the draft changed since
+    resource function put admin/journey/sections/[int sectionId]/media(http:RequestContext ctx,
+            @http:Payload types:JourneyMediaPayload payload)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        string?|error format = database:getJourneySectionFormat(sectionId);
+        if format is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, format);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if format is () {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if format != "media" {
+            return <http:BadRequest>{body: {message: "This section is written by the AI. Only a contents-only section takes contents."}};
+        }
+        MediaBlock|string built = mediaBlockFrom(payload.items);
+        if built is string {
+            return <http:BadRequest>{body: {message: built}};
+        }
+        boolean|error exist = database:allContentsExist(built.contentIds);
+        if exist is error {
+            string customError = "Error while checking the contents";
+            log:printError(customError, exist);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if !exist {
+            return <http:BadRequest>{body: {message: "A content you picked doesn't exist any more."}};
+        }
+        error? saved = database:saveMediaDraft(sectionId, payload.generatedAt, [built.block].toJsonString(), admin);
+        if saved is database:JourneySectionMissingError {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if saved is database:JourneyStaleDraftError {
+            return <http:Conflict>{body: {message: "The contents changed since you opened them. Close this and open the new ones."}};
+        }
+        if saved is error {
+            return journeyChangeFailed(saved, "Error while saving the contents");
+        }
+        return journeySectionAnswer(sectionId);
+    }
+
+    # Bring back the draft before the latest one, once (admin only).
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + return - The section, or an error
+    resource function post admin/journey/sections/[int sectionId]/undo(http:RequestContext ctx)
+        returns http:Ok|http:Forbidden|http:NotFound|http:Conflict|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        error? undone = database:undoJourneyDraft(sectionId);
+        if undone is database:JourneyNothingToUndoError {
+            return <http:Conflict>{body: {message: undone.message()}};
+        }
+        if undone is error {
+            return journeyChangeFailed(undone, "Error while going back to the earlier draft");
+        }
+        return journeySectionAnswer(sectionId);
+    }
+
+    # Save an admin's own edit of a draft, checked by the same rules as what the AI writes (admin only). No AI is used.
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - The edited block, and when the draft it was made from was generated
+    # + return - The section, or an error; 409 when the draft changed or is being written since
+    resource function put admin/journey/sections/[int sectionId]/draft(http:RequestContext ctx,
+            @http:Payload types:JourneyDraftEdit payload)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        types:AdminJourneySection|error? section = database:getAdminJourneySection(sectionId);
+        if section is error {
+            string customError = "Error while reading the section";
+            log:printError(customError, section);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        if section is () {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if section.format == "media" {
+            return <http:BadRequest>{body: {message: "This section shows contents the admin chose: it has no AI text."}};
+        }
+        types:JourneyDraft? draft = section.draft;
+        if draft is () {
+            return <http:BadRequest>{body: {message: "There is no draft to edit yet. Write one first."}};
+        }
+        json|error checked = trap smartsearch:checkJourneyBlock(section.format, payload.block, draft.sources.length(), smartsearch:userJwtOf(ctx));
+        if checked is smartsearch:JourneyWriteError {
+            return <http:BadRequest>{body: {message: checked.message()}};
+        }
+        if checked is error {
+            string customError = "Error while checking the edited section";
+            log:printError(customError, checked);
+            return <http:InternalServerError>{body: {message: customError}};
+        }
+        string blocksText = [checked].toJsonString();
+        if blocksText.length() > database:JOURNEY_MAX_STORED_LENGTH {
+            return <http:BadRequest>{body: {message: "The section is too large to save."}};
+        }
+        error? saved = database:saveEditedJourneyDraft(sectionId, payload.generatedAt, blocksText, admin);
+        if saved is database:JourneySectionMissingError {
+            return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if saved is database:JourneyStaleDraftError {
+            return <http:Conflict>{body: {message: "The draft changed, or is being written, since you opened it. Close this and open the new draft."}};
+        }
+        if saved is error {
+            return journeyChangeFailed(saved, "Error while saving the edited section");
+        }
+        return journeySectionAnswer(sectionId);
+    }
+
+    # Publish the draft of a journey section for sellers (admin only).
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + payload - When the draft the admin looked at was generated
+    # + return - The section, or an error; 409 when the draft changed since
+    resource function post admin/journey/sections/[int sectionId]/publish(http:RequestContext ctx,
+            @http:Payload types:JourneyPublishPayload payload)
+        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        error? published = database:publishJourneySection(sectionId, payload.generatedAt, admin);
+        if published is database:JourneyNoDraftError {
+            return <http:BadRequest>{body: {message: "There is no draft to publish."}};
+        }
+        if published is database:JourneyStaleDraftError {
+            return <http:Conflict>{body: {message: "The draft changed since you looked at it. Look at the new draft, then publish it."}};
+        }
+        if published is error {
+            return journeyChangeFailed(published, "Error while publishing the section");
+        }
+        return journeySectionAnswer(sectionId);
+    }
+
+    # Take a journey section away from sellers; its draft stays (admin only).
+    #
+    # + ctx - Request context
+    # + sectionId - The section
+    # + return - The section, or an error
+    resource function post admin/journey/sections/[int sectionId]/unpublish(http:RequestContext ctx)
+        returns http:Ok|http:Forbidden|http:NotFound|http:InternalServerError {
+
+        string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
+        if admin is http:Forbidden|http:InternalServerError {
+            return admin;
+        }
+        error? unpublished = database:unpublishJourneySection(sectionId);
+        if unpublished is error {
+            return journeyChangeFailed(unpublished, "Error while taking the section away from sellers");
+        }
+        return journeySectionAnswer(sectionId);
+    }
 }
 
 # Mark a content as a must-read, or take it off, for an admin.
@@ -5288,4 +5994,113 @@ isolated function journeyAdminCheck(http:RequestContext ctx) returns http:Forbid
         return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
     }
     return denied;
+}
+
+# Whether the caller is an ordinary user rather than an admin.
+#
+# + ctx - Request context
+# + return - True for a user, or an error answer
+isolated function journeyCallerIsUser(http:RequestContext ctx) returns boolean|http:InternalServerError {
+    string[]|error userGroups = ctx.getWithType(authorization:REQUESTED_BY_USER_ROLES);
+    if userGroups is error {
+        log:printError(constants:GET_USER_ROLE_ERROR, userGroups);
+        return <http:InternalServerError>{body: {message: constants:GET_USER_ROLE_ERROR}};
+    }
+    return !authorization:hasPermission([authorization:authorizedRoles.adminRole], userGroups);
+}
+
+# The email of the admin making a journey request.
+#
+# + ctx - Request context
+# + return - The admin's email, or the answer to send when the caller is not an admin
+isolated function requireJourneyAdmin(http:RequestContext ctx) returns string|http:Forbidden|http:InternalServerError {
+    http:Forbidden|http:InternalServerError? authError = authorization:checkAdminAccess(ctx);
+    if authError is http:Forbidden|http:InternalServerError {
+        return authError;
+    }
+    string|error adminEmail = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
+    if adminEmail is error {
+        log:printError(constants:GET_USER_ID_ERROR, adminEmail);
+        return <http:InternalServerError>{body: {message: constants:GET_USER_ID_ERROR}};
+    }
+    return adminEmail.trim().toLowerAscii();
+}
+
+# Why a journey section title can't be used, if it can't.
+#
+# + title - The trimmed title
+# + return - The reason, or nothing when it can be used
+isolated function invalidJourneyTitle(string title) returns string? {
+    if title == "" || title.length() > database:JOURNEY_MAX_TITLE_LENGTH || hasControlCharacters(title) {
+        return string `Give the section a title of up to ${database:JOURNEY_MAX_TITLE_LENGTH} characters.`;
+    }
+    return ();
+}
+
+# The author instruction as it is kept: trimmed, and nothing when it is empty.
+#
+# + prompt - What the admin wrote
+# + return - The instruction, or nothing
+isolated function cleanedJourneyPrompt(string? prompt) returns string? {
+    if prompt is () {
+        return ();
+    }
+    string trimmed = prompt.trim();
+    return trimmed == "" ? () : trimmed;
+}
+
+# Whether an author instruction is too long.
+#
+# + prompt - The instruction
+# + return - Why it is not allowed, or nothing
+isolated function invalidJourneyPrompt(string? prompt) returns string? {
+    if prompt is string && prompt.length() > database:JOURNEY_MAX_PROMPT_LENGTH {
+        return string `Keep the instruction under ${database:JOURNEY_MAX_PROMPT_LENGTH} characters.`;
+    }
+    if prompt is string && hasInstructionControlCharacters(prompt) {
+        return "The instruction holds a character that can't be used.";
+    }
+    return ();
+}
+
+# A journey section as the answer to a change.
+#
+# + sectionId - The section
+# + return - The section as an answer, or an error answer
+isolated function journeySectionAnswer(int sectionId) returns http:Ok|http:NotFound|http:InternalServerError {
+    types:AdminJourneySection|http:NotFound|http:InternalServerError section = journeySectionOrNotFound(sectionId);
+    if section is types:AdminJourneySection {
+        return <http:Ok>{body: section};
+    }
+    return section;
+}
+
+# Read a journey section after a change.
+#
+# + sectionId - The section
+# + return - The section, or an error answer
+isolated function journeySectionOrNotFound(int sectionId) returns types:AdminJourneySection|http:NotFound|http:InternalServerError {
+    types:AdminJourneySection|error? section = database:getAdminJourneySection(sectionId);
+    if section is error {
+        string customError = "Error while reading the section";
+        log:printError(customError, section);
+        return <http:InternalServerError>{body: {message: customError}};
+    }
+    if section is () {
+        return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+    }
+    return section;
+}
+
+# The answer to a change to a journey section that failed.
+#
+# + failure - What went wrong
+# + customError - The message for an unexpected failure
+# + return - 404 when the section is gone, otherwise 500
+isolated function journeyChangeFailed(error failure, string customError) returns http:NotFound|http:InternalServerError {
+    if failure is database:JourneySectionMissingError {
+        return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+    }
+    log:printError(customError, failure);
+    return <http:InternalServerError>{body: {message: customError}};
 }

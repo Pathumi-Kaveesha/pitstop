@@ -60,3 +60,8 @@ const int MAX_HOME_MATERIAL_TYPE_LENGTH = 30;
 
 const int MAX_ADMIN_SEARCH_LENGTH = 100;
 const int MAX_ADMIN_AREA_LENGTH = 100;
+
+// Summarising a content for a journey section, part by part: how many times a part is tried when no place for writing is free, and how long
+// to wait between tries. Twelve tries five seconds apart is a minute in all.
+const int JOURNEY_PART_TRIES = 12;
+const decimal JOURNEY_PART_WAIT_SECONDS = 5;

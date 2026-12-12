@@ -4700,3 +4700,745 @@ isolated function getHomeUsageForSectionQuery(int sectionId) returns sql:Paramet
     FROM home_page_card c
     WHERE c.material_content_id IN (SELECT content_id FROM content WHERE section_id = ${sectionId})
 `;
+
+# The id of the Products page: the page with the address /products, or failing that the first page called Products.
+#
+# + return - SQL expression
+isolated function journeyProductsRoute() returns sql:ParameterizedQuery => `COALESCE(
+    (SELECT pr1.route_id FROM route pr1 WHERE COALESCE(pr1.is_deleted, 0) = 0 AND pr1.route_path = '/products' ORDER BY pr1.route_id LIMIT 1),
+    (SELECT pr2.route_id FROM route pr2 WHERE COALESCE(pr2.is_deleted, 0) = 0 AND LOWER(TRIM(pr2.menu_item)) = 'products' ORDER BY pr2.route_id LIMIT 1))`;
+
+# Query to get the product pages (pages directly under the Products page), the ones a person may see.
+#
+# + routeId - One product page, or nothing for all of them
+# + isUser - Whether the requester is not an admin; a hidden page is then left out
+# + return - SQL parameterized query
+isolated function getJourneyProductsQuery(int? routeId, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT
+        r.route_id,
+        COALESCE(NULLIF(TRIM(r.menu_item), ''), r.label) AS name,
+        r.route_path AS path
+    FROM
+        route r
+    WHERE
+        COALESCE(r.is_deleted, 0) = 0
+        AND r.route_path IS NOT NULL
+        AND (${routeId} IS NULL OR r.route_id = ${routeId})
+        AND r.parent_id = `, journeyProductsRoute(), `
+        AND (NOT ${isUser} OR NOT `, pageOrAncestorHidden(`r.route_id`), `)
+    ORDER BY
+        r.route_order, r.route_id
+`);
+}
+
+# The columns of a journey section as an admin sees it, with its status worked out. A section is empty with no draft, published when
+# the published text came from the latest draft, and a draft otherwise. It is out of date when a linked content was deleted or changed
+# after the draft was written.
+#
+# + return - SQL parameterized query
+isolated function journeySectionSelectQuery() returns sql:ParameterizedQuery => `
+    SELECT
+        js.section_id,
+        js.stage,
+        js.title,
+        js.format,
+        js.prompt,
+        js.show_sources,
+        js.published_show_sources,
+        IF(js.draft_previous_blocks IS NULL, 0, 1) AS can_undo,
+        CASE
+            WHEN js.generation_status = 'generating'
+                AND js.generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE THEN 'failed'
+            ELSE js.generation_status
+        END AS generation_status,
+        CASE
+            WHEN js.generation_status = 'generating'
+                AND js.generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE THEN 'The writing did not finish. Try again.'
+            ELSE js.generation_error
+        END AS generation_error,
+        js.generation_problems,
+        DATE_FORMAT(js.generation_started_at, '%Y-%m-%d %H:%i:%s') AS generation_started_at,
+        js.sort_order,
+        js.draft_blocks,
+        js.draft_sources,
+        js.draft_generated_by,
+        DATE_FORMAT(js.draft_generated_at, '%Y-%m-%d %H:%i:%s') AS draft_generated_at,
+        js.published_blocks,
+        js.published_sources,
+        js.published_by,
+        DATE_FORMAT(js.published_at, '%Y-%m-%d %H:%i:%s') AS published_at,
+        CASE
+            WHEN js.draft_blocks IS NULL THEN 'empty'
+            WHEN js.published_blocks IS NOT NULL AND js.published_generated_at = js.draft_generated_at THEN 'published'
+            ELSE 'draft'
+        END AS status,
+        CASE
+            WHEN js.draft_blocks IS NULL THEN 0
+            WHEN EXISTS (
+                SELECT 1
+                FROM generated_journey_section_content jc
+                LEFT JOIN content c ON c.content_id = jc.content_id
+                WHERE jc.section_id = js.section_id
+                    AND (c.content_id IS NULL OR COALESCE(c.is_deleted, 0) = 1 OR c.updated_on > js.draft_generated_at)
+            ) THEN 1
+            ELSE 0
+        END AS out_of_date
+    FROM
+        generated_journey_section js
+    INNER JOIN
+        route r ON r.route_id = js.route_id AND COALESCE(r.is_deleted, 0) = 0
+`;
+
+# Query to get every section of a product page, by stage and then place.
+#
+# + routeId - The product page
+# + return - SQL parameterized query
+isolated function getGeneratedJourneySectionsQuery(int routeId) returns sql:ParameterizedQuery {
+    return sql:queryConcat(journeySectionSelectQuery(), `
+    WHERE js.route_id = ${routeId}
+    ORDER BY js.stage, js.sort_order, js.section_id
+`);
+}
+
+# Query to get one journey section, when its page is still there.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySectionQuery(int sectionId) returns sql:ParameterizedQuery {
+    return sql:queryConcat(journeySectionSelectQuery(), `
+    WHERE js.section_id = ${sectionId}
+`);
+}
+
+# Query to get the page a journey section is on, when that page is still there.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySectionRouteQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT js.route_id
+    FROM generated_journey_section js
+    INNER JOIN route r ON r.route_id = js.route_id AND COALESCE(r.is_deleted, 0) = 0
+    WHERE js.section_id = ${sectionId}
+`;
+
+# Query to get the live contents linked to the sections of a product page.
+#
+# + routeId - The product page
+# + return - SQL parameterized query
+isolated function getJourneyLinksQuery(int routeId) returns sql:ParameterizedQuery => `
+    SELECT
+        jc.section_id,
+        c.content_id,
+        COALESCE(NULLIF(TRIM(c.description), ''), CONCAT('Content ', c.content_id)) AS title
+    FROM
+        generated_journey_section_content jc
+    INNER JOIN
+        generated_journey_section js ON js.section_id = jc.section_id
+    INNER JOIN
+        content c ON c.content_id = jc.content_id AND COALESCE(c.is_deleted, 0) = 0
+    WHERE
+        js.route_id = ${routeId}
+    ORDER BY
+        jc.section_id, jc.sort_order, c.content_id
+`;
+
+# Query to get the live contents linked to one section.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySectionLinksQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT
+        jc.section_id,
+        c.content_id,
+        COALESCE(NULLIF(TRIM(c.description), ''), CONCAT('Content ', c.content_id)) AS title
+    FROM
+        generated_journey_section_content jc
+    INNER JOIN
+        content c ON c.content_id = jc.content_id AND COALESCE(c.is_deleted, 0) = 0
+    WHERE
+        jc.section_id = ${sectionId}
+    ORDER BY
+        jc.sort_order, c.content_id
+`;
+
+# Query to count the sections of a stage.
+#
+# + routeId - The product page
+# + stage - The stage
+# + return - SQL parameterized query
+isolated function countJourneyStageSectionsQuery(int routeId, string stage) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM generated_journey_section WHERE route_id = ${routeId} AND stage = ${stage}
+`;
+
+# Query to get the place after the last section of a stage.
+#
+# + routeId - The product page
+# + stage - The stage
+# + return - SQL parameterized query
+isolated function getJourneyNextOrderQuery(int routeId, string stage) returns sql:ParameterizedQuery => `
+    SELECT COALESCE(MAX(sort_order) + 1, 0) FROM generated_journey_section WHERE route_id = ${routeId} AND stage = ${stage}
+`;
+
+# Query to add a section at a place of a stage.
+#
+# + routeId - The product page
+# + stage - The stage
+# + title - The title
+# + format - How the section is shown
+# + prompt - The author instruction, if any
+# + showSources - Whether the sources show under each part
+# + sortOrder - The place in the stage
+# + createdBy - Email of the admin
+# + return - SQL parameterized query
+isolated function insertJourneySectionQuery(int routeId, string stage, string title, string format, string? prompt,
+        boolean showSources, int sortOrder, string createdBy) returns sql:ParameterizedQuery => `
+    INSERT INTO generated_journey_section (route_id, stage, title, format, prompt, show_sources, sort_order, created_by)
+    VALUES (${routeId}, ${stage}, ${title}, ${format}, ${prompt}, ${showSources}, ${sortOrder}, ${createdBy})
+`;
+
+# Query to change a section's title, format, instruction and whether sources show.
+#
+# + sectionId - The section
+# + title - The title
+# + format - The format
+# + prompt - The author instruction
+# + showSources - Whether the sources show under each part
+# + return - SQL parameterized query
+isolated function updateJourneySettingsQuery(int sectionId, string title, string format, string? prompt, boolean showSources)
+        returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET title = ${title}, format = ${format}, prompt = ${prompt}, show_sources = ${showSources}
+    WHERE section_id = ${sectionId}
+`;
+
+# Query to start writing a section's draft, unless it is being written already (a writing older than the limit does not count).
+#
+# + sectionId - The section
+# + token - Identifies this writing
+# + prompt - The author instruction to keep for the section, or nothing to keep the one it has
+# + return - SQL parameterized query
+isolated function startJourneyGenerationQuery(int sectionId, string token, string? prompt) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET generation_status = 'generating',
+        generation_error = NULL,
+        generation_problems = NULL,
+        generation_started_at = NOW(),
+        generation_token = ${token},
+        prompt = COALESCE(${prompt}, prompt)
+    WHERE section_id = ${sectionId}
+        AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
+        AND NOT EXISTS (
+            SELECT 1 FROM generated_journey_summary gs
+            WHERE gs.section_id = generated_journey_section.section_id
+                AND gs.status = 'summarizing' AND gs.progress_at >= NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE
+        )
+`;
+
+# Query to record that a writing did not give a draft.
+#
+# + sectionId - The section
+# + token - Identifies the writing that failed
+# + message - Why, for the admin
+# + problems - The contents it could not use, as JSON text, if that was why
+# + return - SQL parameterized query
+isolated function failJourneyGenerationQuery(int sectionId, string token, string message, string? problems)
+        returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET generation_status = 'failed', generation_error = ${message}, generation_problems = ${problems}
+    WHERE section_id = ${sectionId} AND generation_token = ${token} AND generation_status = 'generating'
+`;
+
+# Query to bring back the draft before the latest one, once.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function undoJourneyDraftQuery(int sectionId) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET generation_token = CASE WHEN generation_status = 'generating' THEN NULL ELSE generation_token END,
+        generation_error = CASE WHEN generation_status = 'generating' THEN NULL ELSE generation_error END,
+        generation_status = CASE WHEN generation_status = 'generating' THEN 'idle' ELSE generation_status END,
+        draft_blocks = draft_previous_blocks,
+        draft_sources = draft_previous_sources,
+        draft_generated_at = draft_previous_generated_at,
+        draft_inputs = NULL,
+        draft_previous_blocks = NULL,
+        draft_previous_sources = NULL,
+        draft_previous_generated_at = NULL
+    WHERE section_id = ${sectionId}
+        AND draft_previous_blocks IS NOT NULL
+        AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
+`;
+
+# Query to find where contents are now: the page and the section each is on.
+#
+# + contentIds - The contents, at least one
+# + isUser - Whether the requester is not an admin; retired contents are then left out
+# + return - SQL parameterized query
+isolated function getContentLocationsQuery(int[] contentIds, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT
+        c.content_id,
+        r.route_path,
+        c.section_id
+    FROM
+        content c
+    LEFT JOIN
+        section s ON s.section_id = c.section_id
+    INNER JOIN
+        route r ON r.route_id = COALESCE(c.route_id, s.route_id)
+        AND COALESCE(r.is_deleted, 0) = 0
+        AND r.route_path IS NOT NULL
+    WHERE
+        COALESCE(c.is_deleted, 0) = 0
+        AND (NOT ${isUser} OR c.is_visible = 1)
+        AND c.content_id IN (`, journeyIdList(contentIds), `)`);
+}
+
+# Query to delete a section; its links go with it.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function deleteJourneySectionQuery(int sectionId) returns sql:ParameterizedQuery => `
+    DELETE FROM generated_journey_section WHERE section_id = ${sectionId}
+`;
+
+# Query to get the ids of the sections of a stage, holding them until the transaction ends.
+#
+# + routeId - The product page
+# + stage - The stage
+# + return - SQL parameterized query
+isolated function getJourneyStageSectionIdsQuery(int routeId, string stage) returns sql:ParameterizedQuery => `
+    SELECT section_id FROM generated_journey_section WHERE route_id = ${routeId} AND stage = ${stage} FOR UPDATE
+`;
+
+# Query to put a section at a place of its stage.
+#
+# + sectionId - The section
+# + sortOrder - The place
+# + return - SQL parameterized query
+isolated function setJourneySortOrderQuery(int sectionId, int sortOrder) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section SET sort_order = ${sortOrder} WHERE section_id = ${sectionId}
+`;
+
+# Query to list ids as SQL.
+#
+# + ids - The ids, at least one
+# + return - SQL fragment
+isolated function journeyIdList(int[] ids) returns sql:ParameterizedQuery {
+    sql:ParameterizedQuery idList = `${ids[0]}`;
+    foreach int i in 1 ..< ids.length() {
+        idList = sql:queryConcat(idList, `, ${ids[i]}`);
+    }
+    return idList;
+}
+
+# Query to count how many of the contents exist and are not deleted.
+#
+# + contentIds - The contents, at least one
+# + return - SQL parameterized query
+isolated function countLiveContentsQuery(int[] contentIds) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT COUNT(*) FROM content WHERE COALESCE(is_deleted, 0) = 0 AND content_id IN (`, journeyIdList(contentIds), `)
+`);
+}
+
+# Query to remove every content linked to a section.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function deleteJourneyLinksQuery(int sectionId) returns sql:ParameterizedQuery => `
+    DELETE FROM generated_journey_section_content WHERE section_id = ${sectionId}
+`;
+
+# Query to link a content to a section.
+#
+# + sectionId - The section
+# + contentId - The content
+# + sortOrder - The place among the linked contents
+# + return - SQL parameterized query
+isolated function insertJourneyLinkQuery(int sectionId, int contentId, int sortOrder) returns sql:ParameterizedQuery => `
+    INSERT INTO generated_journey_section_content (section_id, content_id, sort_order) VALUES (${sectionId}, ${contentId}, ${sortOrder})
+`;
+
+# Query to save a new draft. The time it was generated grows with every draft of the section, even within the same second, so the
+# time identifies the draft.
+#
+# + sectionId - The section
+# + token - Identifies the writing this draft comes from
+# + blocks - The blocks, as JSON text
+# + sources - The sources, as JSON text
+# + generatedBy - Email of the admin
+# + inputs - The format and instruction of a new writing, or nil for a revision
+# + return - SQL parameterized query
+isolated function saveJourneyDraftQuery(int sectionId, string token, string blocks, string sources, string generatedBy, string? inputs)
+    returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET draft_previous_blocks = draft_blocks,
+        draft_previous_sources = draft_sources,
+        draft_previous_generated_at = draft_generated_at,
+        draft_generated_at = GREATEST(NOW(), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
+        draft_blocks = ${blocks},
+        draft_sources = ${sources},
+        draft_generated_by = ${generatedBy},
+        draft_inputs = ${inputs},
+        generation_status = 'idle',
+        generation_error = NULL,
+        generation_problems = NULL,
+        generation_token = NULL
+    WHERE section_id = ${sectionId} AND generation_token = ${token} AND generation_status = 'generating'
+`;
+
+# Query to get when a section's draft was generated, holding the section until the transaction ends.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneyDraftTimeForUpdateQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT DATE_FORMAT(draft_generated_at, '%Y-%m-%d %H:%i:%s') AS generatedAt FROM generated_journey_section WHERE section_id = ${sectionId} FOR UPDATE
+`;
+
+# Query to publish a section's draft.
+#
+# + sectionId - The section
+# + publishedBy - Email of the admin
+# + return - SQL parameterized query
+isolated function publishJourneySectionQuery(int sectionId, string publishedBy) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET published_blocks = draft_blocks,
+        published_sources = draft_sources,
+        published_by = ${publishedBy},
+        published_generated_at = draft_generated_at,
+        published_show_sources = show_sources,
+        published_at = NOW()
+    WHERE section_id = ${sectionId}
+`;
+
+# Query to take a section's text away from sellers; the draft stays.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function unpublishJourneySectionQuery(int sectionId) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET published_blocks = NULL,
+        published_sources = NULL,
+        published_by = NULL,
+        published_generated_at = NULL,
+        published_show_sources = NULL,
+        published_at = NULL
+    WHERE section_id = ${sectionId}
+`;
+
+# Query to get the published sections of product pages a person may see.
+#
+# + routeId - One product page, or nothing for all of them
+# + isUser - Whether the requester is not an admin; a hidden page is then left out
+# + return - SQL parameterized query
+isolated function getJourneyPublishedSectionsQuery(int? routeId, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT
+        js.section_id,
+        js.route_id,
+        js.stage,
+        js.title,
+        js.format,
+        js.published_blocks,
+        js.published_sources,
+        js.published_show_sources
+    FROM
+        generated_journey_section js
+    INNER JOIN
+        route r ON r.route_id = js.route_id
+        AND COALESCE(r.is_deleted, 0) = 0
+        AND r.route_path IS NOT NULL
+        AND r.parent_id = `, journeyProductsRoute(), `
+        AND (NOT ${isUser} OR NOT `, pageOrAncestorHidden(`r.route_id`), `)
+    WHERE
+        js.published_blocks IS NOT NULL
+        AND js.published_sources IS NOT NULL
+        AND (${routeId} IS NULL OR js.route_id = ${routeId})
+    ORDER BY
+        js.route_id, js.stage, js.sort_order, js.section_id
+`);
+}
+
+# Query to get which of the contents a person may open: not deleted, not retired, and not on a hidden page.
+#
+# + contentIds - The contents, at least one
+# + isUser - Whether the requester is not an admin; admins also see retired contents and contents on hidden pages
+# + return - SQL parameterized query
+isolated function getOpenableContentIdsQuery(int[] contentIds, boolean isUser) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT
+        c.content_id
+    FROM
+        content c
+    WHERE
+        c.content_id IN (`, journeyIdList(contentIds), `)
+        AND COALESCE(c.is_deleted, 0) = 0
+        AND (CASE WHEN ${isUser} THEN c.is_visible = 1 ELSE true END)
+        AND `, contentOnVisiblePageForUser(isUser), `
+`);
+}
+
+# Query to get what the draft was written with.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneyDraftInputsQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT draft_inputs AS inputs FROM generated_journey_section WHERE section_id = ${sectionId}
+`;
+
+# Query to save an admin's own edit as the new draft. The draft before it is kept for one undo, as with a writing.
+#
+# + sectionId - The section
+# + generatedAt - When the draft the admin edited was generated
+# + blocks - The edited blocks, as JSON text
+# + editedBy - Email of the admin
+# + return - SQL parameterized query
+isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt, string blocks, string editedBy)
+    returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET generation_token = CASE WHEN generation_status = 'generating' THEN NULL ELSE generation_token END,
+        generation_error = CASE WHEN generation_status = 'generating' THEN NULL ELSE generation_error END,
+        generation_status = CASE WHEN generation_status = 'generating' THEN 'idle' ELSE generation_status END,
+        draft_previous_blocks = draft_blocks,
+        draft_previous_sources = draft_sources,
+        draft_previous_generated_at = draft_generated_at,
+        draft_generated_at = GREATEST(NOW(), draft_generated_at + INTERVAL 1 SECOND),
+        draft_blocks = ${blocks},
+        draft_generated_by = ${editedBy},
+        draft_inputs = NULL
+    WHERE section_id = ${sectionId}
+        AND draft_blocks IS NOT NULL
+        AND DATE_FORMAT(draft_generated_at, '%Y-%m-%d %H:%i:%s') = ${generatedAt}
+        AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
+`;
+
+# Query to get the summaries kept for a section. Work that has made no progress for 8 minutes (JOURNEY_SUMMARY_STALE_MINUTES) is shown as failed.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySummariesQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT
+        s.section_id,
+        s.content_id,
+        CASE WHEN s.status = 'summarizing' AND s.progress_at < NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE THEN 'failed' ELSE s.status END AS status,
+        s.source_chars,
+        s.summary_chars,
+        s.target_chars,
+        s.parts_done,
+        s.parts_total,
+        CASE WHEN s.status = 'summarizing' AND s.progress_at < NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE THEN 'The summary was interrupted. Try again.' ELSE s.error END AS error_message
+    FROM generated_journey_summary s
+    WHERE s.section_id = ${sectionId}
+    ORDER BY s.content_id
+`;
+
+# Query to get the summaries kept for every section of a product page.
+#
+# + routeId - The product page
+# + return - SQL parameterized query
+isolated function getJourneySummariesByRouteQuery(int routeId) returns sql:ParameterizedQuery => `
+    SELECT
+        s.section_id,
+        s.content_id,
+        CASE WHEN s.status = 'summarizing' AND s.progress_at < NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE THEN 'failed' ELSE s.status END AS status,
+        s.source_chars,
+        s.summary_chars,
+        s.target_chars,
+        s.parts_done,
+        s.parts_total,
+        CASE WHEN s.status = 'summarizing' AND s.progress_at < NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE THEN 'The summary was interrupted. Try again.' ELSE s.error END AS error_message
+    FROM generated_journey_summary s
+    INNER JOIN generated_journey_section js ON js.section_id = s.section_id
+    WHERE js.route_id = ${routeId}
+    ORDER BY s.section_id, s.content_id
+`;
+
+# Query to get which texts the summaries that are ready were made from, and how long they are.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySummaryMetasQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT content_id, source_hash, summary_chars
+    FROM generated_journey_summary
+    WHERE section_id = ${sectionId} AND status = 'ready' AND summary IS NOT NULL AND source_hash IS NOT NULL AND summary_chars IS NOT NULL
+    ORDER BY content_id
+`;
+
+# Query to get the summaries that are ready, with their text.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySummaryTextsQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT content_id, source_hash, summary
+    FROM generated_journey_summary
+    WHERE section_id = ${sectionId} AND status = 'ready' AND summary IS NOT NULL AND source_hash IS NOT NULL
+    ORDER BY content_id
+`;
+
+# Query to lock a section and say whether its draft is being written and how many of its contents are being summarised.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function lockJourneySectionForSummaryQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT
+        COALESCE(g.generation_status = 'generating' AND g.generation_started_at >= NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE, 0) AS generating,
+        (
+            SELECT COUNT(*) FROM generated_journey_summary gs
+            WHERE gs.section_id = g.section_id AND gs.status = 'summarizing' AND gs.progress_at >= NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE
+        ) AS summarizing
+    FROM generated_journey_section g
+    WHERE g.section_id = ${sectionId}
+    FOR UPDATE
+`;
+
+# Query to start summarising a content: a new row, or the old one made over.
+#
+# + sectionId - The section
+# + job - The content, the text it is made from, the size of its summary and the number of parts
+# + token - Identifies this work
+# + createdBy - Email of the admin
+# + return - SQL parameterized query
+isolated function startJourneySummaryQuery(int sectionId, types:JourneySummaryJob job, string token, string createdBy)
+    returns sql:ParameterizedQuery => `
+    INSERT INTO generated_journey_summary
+        (section_id, content_id, status, summary, source_hash, source_chars, target_chars, summary_chars, parts_done, parts_total, error, token, progress_at, created_by)
+    VALUES
+        (${sectionId}, ${job.contentId}, 'summarizing', NULL, ${job.sourceHash}, ${job.sourceChars}, ${job.targetChars}, NULL, 0, ${job.parts}, NULL, ${token}, NOW(), ${createdBy})
+    ON DUPLICATE KEY UPDATE
+        status = 'summarizing', summary = NULL, source_hash = VALUES(source_hash), source_chars = VALUES(source_chars),
+        target_chars = VALUES(target_chars), summary_chars = NULL, parts_done = 0, parts_total = VALUES(parts_total),
+        error = NULL, token = VALUES(token), progress_at = NOW(), created_by = VALUES(created_by)
+`;
+
+# Query to record how many parts of a content have been summarised, if this work is still the current one.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + partsDone - How many parts are done
+# + return - SQL parameterized query
+isolated function updateJourneySummaryProgressQuery(int sectionId, int contentId, string token, int partsDone)
+    returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_summary
+    SET parts_done = ${partsDone}, progress_at = NOW()
+    WHERE section_id = ${sectionId} AND content_id = ${contentId} AND token = ${token} AND status = 'summarizing'
+`;
+
+# Query to say that work on a section's summaries is still going: the contents waiting for their turn are not interrupted, only
+# slower contents ahead of them are.
+#
+# + sectionId - The section
+# + token - Identifies this work
+# + return - SQL parameterized query
+isolated function touchJourneySummariesQuery(int sectionId, string token) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_summary
+    SET progress_at = NOW()
+    WHERE section_id = ${sectionId} AND token = ${token} AND status = 'summarizing'
+`;
+
+# Query to keep a finished summary, if this work is still the current one.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + summary - The summary
+# + summaryChars - How long it is
+# + return - SQL parameterized query
+isolated function saveJourneySummaryQuery(int sectionId, int contentId, string token, string summary, int summaryChars)
+    returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_summary
+    SET status = 'ready', summary = ${summary}, summary_chars = ${summaryChars}, parts_done = parts_total,
+        error = NULL, token = NULL, progress_at = NOW()
+    WHERE section_id = ${sectionId} AND content_id = ${contentId} AND token = ${token} AND status = 'summarizing'
+`;
+
+# Query to record that a summary could not be made, if this work is still the current one.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + message - Why, for the admin
+# + return - SQL parameterized query
+isolated function failJourneySummaryQuery(int sectionId, int contentId, string token, string message)
+    returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_summary
+    SET status = 'failed', summary = NULL, summary_chars = NULL, error = ${message}, token = NULL, progress_at = NOW()
+    WHERE section_id = ${sectionId} AND content_id = ${contentId} AND token = ${token} AND status = 'summarizing'
+`;
+
+# Query to remove the summaries of contents that are not linked to the section any more.
+#
+# + sectionId - The section
+# + keep - The contents that are linked now
+# + return - SQL parameterized query
+isolated function deleteUnlinkedJourneySummariesQuery(int sectionId, int[] keep) returns sql:ParameterizedQuery {
+    if keep.length() == 0 {
+        return `DELETE FROM generated_journey_summary WHERE section_id = ${sectionId}`;
+    }
+    return sql:queryConcat(`DELETE FROM generated_journey_summary WHERE section_id = ${sectionId} AND content_id NOT IN (`, journeyIdList(keep), `)`);
+}
+
+# Query to forget what the draft was written with, so that writing again is not taken for a repeat.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function clearJourneyDraftInputsQuery(int sectionId) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section SET draft_inputs = NULL WHERE section_id = ${sectionId}
+`;
+
+# Query to get the Library contents a "contents only" section shows, as they are now.
+#
+# + contentIds - The contents, at least one
+# + return - SQL parameterized query
+isolated function getMediaContentsQuery(int[] contentIds) returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT
+        c.content_id,
+        c.description,
+        c.content_link,
+        c.content_type,
+        c.content_sub_type,
+        c.thumbnail
+    FROM
+        content c
+    WHERE
+        COALESCE(c.is_deleted, 0) = 0
+        AND c.content_id IN (`, journeyIdList(contentIds), `)`);
+}
+
+# Query to save the first draft of a "contents only" section: it has no draft yet, and no earlier one.
+#
+# + sectionId - The section
+# + blocks - The block, as JSON text
+# + editedBy - Email of the admin
+# + return - SQL parameterized query
+isolated function saveFirstMediaDraftQuery(int sectionId, string blocks, string editedBy) returns sql:ParameterizedQuery => `
+    UPDATE generated_journey_section
+    SET draft_blocks = ${blocks},
+        draft_sources = '[]',
+        draft_generated_by = ${editedBy},
+        draft_generated_at = NOW(),
+        draft_inputs = NULL,
+        draft_previous_blocks = NULL,
+        draft_previous_sources = NULL,
+        draft_previous_generated_at = NULL
+    WHERE section_id = ${sectionId} AND format = 'media' AND draft_blocks IS NULL
+`;
+
+# Query to get how a section is shown.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneySectionFormatQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT format FROM generated_journey_section WHERE section_id = ${sectionId}
+`;
+
+# Query to lock a section until the transaction ends.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function lockJourneySectionQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT section_id FROM generated_journey_section WHERE section_id = ${sectionId} FOR UPDATE
+`;

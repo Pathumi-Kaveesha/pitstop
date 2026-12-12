@@ -268,3 +268,158 @@ public type SmartSearchServiceConfig record {|
     string apiEndpoint;
     Oauth2Config oauthConfig?;
 |};
+
+# One content a journey section was written from.
+#
+# + contentId - The content id, as the Smart Search service gives it
+# + title - Its title
+# + truncated - Whether only the first part of a long content was used
+# + summarized - Whether the text was written from a summary of the content, because the contents were too long together
+public type JourneyWrittenSource record {|
+    string contentId;
+    string title;
+    boolean truncated = false;
+    boolean summarized = false;
+|};
+
+# A section the Smart Search service wrote.
+#
+# + blocks - The blocks, as written
+# + sources - The contents they were written from; source 1 is the first
+public type JourneyWritten record {|
+    json[] blocks;
+    JourneyWrittenSource[] sources;
+|};
+
+# A linked content the Smart Search service could not use.
+#
+# + contentId - The content id
+# + message - Why, in the words of the index
+public type JourneyWriteProblem record {|
+    string contentId;
+    string message;
+|};
+
+# The Smart Search service did not write the section because some linked contents can't be used.
+#
+# + problems - Which contents, and why
+public type JourneyWriteRefused record {|
+    JourneyWriteProblem[] problems;
+|};
+
+# The Smart Search service is writing as many sections as it takes at once.
+public type JourneyBusyError distinct error;
+
+# The linked contents together are longer than the model can be given, and no summaries make up the difference.
+public type JourneyTooLongError distinct error;
+
+# A summary the backend kept for a content: which text it was made from, and how long it is.
+#
+# + contentId - The content id
+# + sourceHash - The hash of the text the summary was made from
+# + chars - How long the summary is, in characters
+public type JourneySummaryMeta record {|
+    string contentId;
+    string sourceHash;
+    int chars;
+|};
+
+# A summary the backend kept for a content, with its text, to be used instead of the full text.
+#
+# + contentId - The content id
+# + sourceHash - The hash of the text the summary was made from
+# + text - The summary
+public type JourneySummaryText record {|
+    string contentId;
+    string sourceHash;
+    string text;
+|};
+
+# One linked content in the size check.
+#
+# + contentId - The content id
+# + title - Its title
+# + chars - How long its text is
+# + hash - The hash of that text
+# + state - full, summarized or stale
+# + effectiveChars - How much of the limit it takes now
+# + minChars - The least a summary of it may be
+# + canSummarize - Whether it is short enough to be summarised
+public type JourneyPlanContent record {|
+    string contentId;
+    string title;
+    int chars;
+    string hash;
+    string state;
+    int effectiveChars;
+    int minChars;
+    boolean canSummarize;
+|};
+
+# What each content that was chosen is to be shortened to.
+#
+# + feasible - Whether the choice can work
+# + reason - Why not, for the admin
+# + targets - The size of each summary, by content id
+# + parts - In how many parts each is summarised, by content id
+public type JourneyPlanSummarize record {|
+    boolean feasible;
+    string? reason = ();
+    map<int> targets = {};
+    map<int> parts = {};
+|};
+
+# What the Smart Search service says about the size of the linked contents.
+#
+# + status - ok
+# + 'limit - The most characters the model is given
+# + fullTotal - All the contents, in full
+# + effectiveTotal - What the model would be given now
+# + usesSummaries - Whether summaries stand in because the contents do not fit whole
+# + fits - Whether the model can be given them now
+# + contents - Each content
+# + summarize - What the chosen contents are to be shortened to, when a choice was sent
+public type JourneyPlan record {|
+    string status;
+    int 'limit;
+    int fullTotal;
+    int effectiveTotal;
+    boolean usesSummaries;
+    boolean fits;
+    JourneyPlanContent[] contents;
+    JourneyPlanSummarize summarize?;
+|};
+
+# The Smart Search service could not write the section. The message is meant for the admin.
+public type JourneyWriteError distinct error;
+
+# What the Smart Search service is asked to write a section from.
+#
+# + title - The section title
+# + contentIds - The linked contents
+type JourneyPayload record {|
+    string title;
+    string[] contentIds;
+    # The format the admin chose
+    string format;
+    # The author instruction, or an empty text
+    string prompt;
+    # The current draft block, when it is being revised
+    json? current;
+    # Summaries to use for contents that are too long to be read whole
+    JourneySummaryText[] summaries;
+|};
+
+# What the Smart Search service answers when asked to write a section.
+#
+# + status - ok when it wrote the section, problems when some linked contents can't be used
+# + blocks - The blocks, when it wrote them
+# + sources - The contents they were written from
+# + problems - The contents that can't be used, and why
+type JourneyAnswer record {
+    string status;
+    json[] blocks?;
+    json[] sources?;
+    json[] problems?;
+    json plan?;
+};
