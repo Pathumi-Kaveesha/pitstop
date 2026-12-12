@@ -966,11 +966,12 @@ NOT_INDEXED_MESSAGE = (
 
 
 def _bounded_block(value):
-    """A block sent in must not be huge or nested so deeply that handling it fails: it is measured as the JSON text it is."""
+    """A block sent in must not be huge or nested so deeply that handling it fails: it is measured as the JSON text it is, in characters. Without
+    ensure_ascii=False each Sinhala, Tamil or Chinese character would count as 6 (or, outside the basic plane, 12) escape characters."""
     if value is None:
         return value
     try:
-        size = len(json.dumps(value))
+        size = len(json.dumps(value, ensure_ascii=False))
     except (TypeError, ValueError, RecursionError) as error:
         raise ValueError("The section is nested too deeply.") from error
     if size > MAX_BLOCK_JSON_CHARS:

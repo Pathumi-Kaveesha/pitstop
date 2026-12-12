@@ -820,6 +820,34 @@ def test_a_huge_edited_block_is_refused(server):
     assert server.api.post("/journey/check-block", {"format": "text", "block": huge, "sourceCount": 1}).status_code == 422
 
 
+def _largest_table(cell):
+    """The biggest table the schema allows: 6 columns, 15 rows, every cell of 200 characters."""
+    return {"type": "table", "columns": ["a", "b", "c", "d", "e", "f"], "rows": [[cell] * 6 for _ in range(15)], "rowSources": [[1]] * 15}
+
+
+@pytest.mark.parametrize("name, cell", [("ASCII", "x" * 200), ("Sinhala", "\u0dc1\u0dca\u200d\u0dbb\u0dd3" * 40), ("Chinese, outside the basic plane", "\U00020000" * 200)])
+def test_the_largest_table_the_schema_allows_is_measured_in_characters_not_escapes(server, name, cell):
+    response = server.api.post("/journey/check-block", {"format": "table", "block": _largest_table(cell), "sourceCount": 1})
+    assert response.status_code == 200, name
+    rows = response.json()["block"]["rows"]
+    assert len(rows) == 15 and all(len(row) == 6 for row in rows)
+    assert rows[0][0] == cell
+
+
+def test_the_largest_table_in_sinhala_and_chinese_is_over_the_limit_when_escaped_but_is_not_a_big_block():
+    # What the old measure said: over the 100,000 limit although the table is only about 18,000 characters long.
+    for cell in ("\u0dc1\u0dca\u200d\u0dbb\u0dd3" * 40, "\U00020000" * 200):
+        table = _largest_table(cell)
+        assert len(json.dumps(table)) > journey.MAX_BLOCK_JSON_CHARS
+        assert len(json.dumps(table, ensure_ascii=False)) < 20_000
+
+
+def test_a_block_that_is_really_huge_is_refused_whatever_its_script(server):
+    for pad in ("y", "\u0dc1", "\U00020000"):
+        huge = {"type": "text", "paragraphs": ["x"], "pad": pad * (journey.MAX_BLOCK_JSON_CHARS + 1)}
+        assert server.api.post("/journey/check-block", {"format": "text", "block": huge, "sourceCount": 1}).status_code == 422
+
+
 # ---- content ids are plain digits
 
 @pytest.mark.parametrize("bad", ["\u00b2", "\u0661\u0662", "12 ", " 12", "1_2", "+12", "-1", "1" * 19, ""])
