@@ -387,6 +387,13 @@ def document_exists(document_id: str) -> bool:
         return cur.fetchone() is not None
 
 
+def get_document_passages(document_id: str) -> list[tuple[str, int, str, str]]:
+    """Every indexed piece of one document, in reading order, as (title, page, unit label, text). Empty when none is indexed."""
+    _ensure_schema()
+    with _pool.connection() as conn:
+        return [(row[0], row[1], row[2], row[3]) for row in conn.execute(queries.DOCUMENT_PASSAGES, (document_id,)).fetchall()]
+
+
 def get_document_source(document_id: str) -> Optional[tuple[str, str]]:
     """The link and version of the file or page last indexed for this document - None when none was recorded."""
     _ensure_schema()

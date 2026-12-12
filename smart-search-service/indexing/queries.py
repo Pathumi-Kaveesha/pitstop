@@ -127,6 +127,14 @@ DOCUMENT_EXISTS = "SELECT 1 FROM chunks WHERE document_id = %s LIMIT 1"
 
 LIST_DOCUMENT_IDS = "SELECT DISTINCT document_id FROM chunks"
 
+# A document's own text, in reading order. The id ends in "#index", and the index is read as a number so 10 follows 9.
+DOCUMENT_PASSAGES = """
+SELECT title, page, unit_label, content
+FROM chunks
+WHERE document_id = %s
+ORDER BY page, CASE WHEN split_part(id, '#', 2) ~ '^[0-9]+$' THEN split_part(id, '#', 2)::int ELSE 0 END, id
+"""
+
 DELETE_STALE_CHUNKS = "DELETE FROM chunks WHERE document_id = %s AND id <> ALL(%s::text[])"
 
 DELETE_BY_DOCUMENT_ID = "DELETE FROM chunks WHERE document_id = %s"

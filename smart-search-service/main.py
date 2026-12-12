@@ -19,6 +19,7 @@ vector search; login and admin checks stay in the Ballerina backend."""
 
 import hashlib
 import json
+import re
 import logging
 import threading
 import time
@@ -30,12 +31,26 @@ from typing import Literal, Optional
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from fastapi.concurrency import run_in_threadpool
 
 from auth import verify_caller
 from indexing.chunking import Chunk, UNIT_LABELS, chunk_document
 from answering.compose import compose_message, split_subject, strip_frame
+from answering.journey import FORMATS, MAX_BLOCK_JSON_CHARS, JourneyError, check_edited_block, write_section
+from answering.journey_summary import (
+    LIMIT as JOURNEY_LIMIT,
+    MAX_SUMMARIZE_CHARS,
+    full_text,
+    min_summary_chars,
+    part_targets,
+    parts_for,
+    pieces_of,
+    plan_size,
+    plan_summarize,
+    summarize_part,
+    text_hash,
+)
 from sources.deep_links import build_native_links, build_video_timestamp_links
 from sources.drive_service import DriveServiceError, get_doc_text, get_slides_text
 from sources.google_drive import (
@@ -72,6 +87,7 @@ from indexing.vectorstore import (
     document_exists,
     clear_stale_index_job,
     finish_index_job,
+    get_document_passages,
     get_document_source,
     get_index_error,
     is_current_generation,
@@ -938,3 +954,240 @@ def compose_endpoint(body: ComposeRequest) -> dict:
     if body.intent == "email":
         text = strip_frame(text)
     return {"text": text, "subject": subject}
+
+
+# Writing a section is a model call that takes a while, so only a few run at once; the rest are turned away to try again.
+_MAX_JOURNEY_WRITES = 2
+_journey_slots = threading.BoundedSemaphore(_MAX_JOURNEY_WRITES)
+
+NOT_INDEXED_MESSAGE = (
+    "Nothing from this content is indexed yet. It may still be indexing, or it was never added to Smart Search."
+)
+
+
+def _bounded_block(value):
+    """A block sent in must not be huge or nested so deeply that handling it fails: it is measured as the JSON text it is."""
+    if value is None:
+        return value
+    try:
+        size = len(json.dumps(value))
+    except (TypeError, ValueError, RecursionError) as error:
+        raise ValueError("The section is nested too deeply.") from error
+    if size > MAX_BLOCK_JSON_CHARS:
+        raise ValueError("The section is too large.")
+    return value
+
+
+class JourneySummaryText(BaseModel):
+    """A summary the backend kept for a content, and the hash of the text it was made from."""
+    contentId: str = Field(pattern=r"^[0-9]{1,18}$")
+    sourceHash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    text: str = Field(min_length=1, max_length=JOURNEY_LIMIT)
+
+
+class JourneySectionRequest(BaseModel):
+    # What the admin called the section; the model writes to it
+    title: str = Field(min_length=1, max_length=120)
+    # The Pitstop contents linked to the section. Their text is read from the index, never fetched again
+    contentIds: list[str] = Field(min_length=1, max_length=12)
+    # The format the admin chose for the section (one of answering.journey.FORMATS)
+    format: str = Field(default="text", max_length=20)
+    # The author's own instruction: guidance for the model, never a way to change its rules
+    prompt: str = Field(default="", max_length=1000)
+    # The current draft block, when the author asks for a revision of it
+    current: Optional[dict] = None
+
+    @field_validator("current")
+    @classmethod
+    def _current_is_bounded(cls, value: Optional[dict]) -> Optional[dict]:
+        return _bounded_block(value)
+
+    # Summaries of linked contents that are too long, used instead of their full text while that text is the one they were made from
+    summaries: list[JourneySummaryText] = Field(default_factory=list, max_length=12)
+
+
+class JourneyBlockCheck(BaseModel):
+    format: str = Field(max_length=20)
+    # The block an admin edited by hand
+    block: dict
+
+    @field_validator("block")
+    @classmethod
+    def _block_is_bounded(cls, value: dict) -> dict:
+        return _bounded_block(value)
+
+    # How many contents the section was written from: the source numbers in the block point into them
+    sourceCount: int = Field(ge=0, le=12)
+
+
+@app.post("/journey/check-block")
+def journey_check_block_endpoint(body: JourneyBlockCheck) -> dict:
+    """Checks a block an admin edited by hand with the same rules as what the model writes, and returns it cleaned. No model is called."""
+    if body.format not in FORMATS:
+        raise HTTPException(status_code=400, detail="That format is not available.")
+    try:
+        return {"block": check_edited_block(body.block, body.sourceCount, body.format)}
+    except JourneyError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _why_not_indexed(document_id: str) -> str:
+    """What an admin is told about a linked content that has no text in the index: the reason its indexing failed, the same
+    one its status shows, or that it is not there yet."""
+    reason = _current_index_error(document_id)
+    if reason is None and _index_job_interrupted(document_id):
+        reason = INTERRUPTED_INDEX_MESSAGE
+    return reason or NOT_INDEXED_MESSAGE
+
+
+def _read_contents(content_ids: list[str]) -> tuple[list[dict], dict[str, list[str]], dict[str, str], list[dict]]:
+    """The linked contents as the model would read them: their size and hash, their pieces and their text. A content with no text is
+    reported with the reason, not skipped."""
+    try:
+        fetched = [(content_id, get_document_passages(content_id)) for content_id in content_ids]
+    except Exception as error:  # noqa: BLE001 - surfaced to the caller as a 500
+        logger.exception("Reading the linked contents for a journey section failed")
+        raise HTTPException(status_code=500, detail="Could not read the linked contents.") from error
+    contents: list[dict] = []
+    pieces: dict[str, list[str]] = {}
+    texts: dict[str, str] = {}
+    problems: list[dict] = []
+    for content_id, passages in fetched:
+        content_pieces = pieces_of(passages) if passages else []
+        if not content_pieces:
+            problems.append({"contentId": content_id, "message": _why_not_indexed(content_id) if not passages else "No readable text was found in this content."})
+            continue
+        text = full_text(content_pieces)
+        pieces[content_id], texts[content_id] = content_pieces, text
+        contents.append({"contentId": content_id, "title": passages[0][0], "chars": len(text), "hash": text_hash(text)})
+    return contents, pieces, texts, problems
+
+
+_CONTENT_ID = re.compile(r"^[0-9]{1,18}$")
+
+
+def _valid_ids(content_ids: list[str]) -> list[str]:
+    ids = list(dict.fromkeys(content_ids))
+    if not ids or any(not _CONTENT_ID.fullmatch(content_id) for content_id in ids):
+        raise HTTPException(status_code=400, detail="Link contents by their id.")
+    return ids
+
+
+@app.post("/journey/section")
+def journey_section_endpoint(body: JourneySectionRequest) -> dict:
+    """Writes one section of a Sales Journey, as blocks, from the indexed text of the contents linked to it. Admin only.
+
+    A linked content with no text in the index is not skipped: the answer says which ones and why (the reason their
+    indexing failed), right away, and nothing is written until every one of them is readable. Contents that together are too
+    long are not trimmed either: the answer is "toolong", and the admin chooses which to summarise."""
+    title = " ".join(body.title.split())
+    if not title:
+        raise HTTPException(status_code=400, detail="Give the section a title.")
+    content_ids = _valid_ids(body.contentIds)
+    if body.format not in FORMATS:
+        raise HTTPException(status_code=400, detail="That format is not available.")
+
+    contents, _pieces, texts, problems = _read_contents(content_ids)
+    if problems:
+        return {"status": "problems", "problems": problems}
+
+    summary_texts = {summary.contentId: summary.text for summary in body.summaries}
+    plan = plan_size(contents, {summary.contentId: (summary.sourceHash, len(summary.text)) for summary in body.summaries})
+    if not plan["fits"]:
+        return {"status": "toolong", "plan": plan}
+    ordered = []
+    for content in plan["contents"]:
+        use_summary = plan["usesSummaries"] and content["state"] == "summarized"
+        ordered.append((content["contentId"], content["title"], summary_texts[content["contentId"]] if use_summary else texts[content["contentId"]], use_summary))
+
+    if not _journey_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Other sections are being written or summarised. Try again in a minute.")
+    try:
+        blocks = write_section(title, [(name, text) for _id, name, text, _summarized in ordered], body.format, body.prompt, body.current)
+    except JourneyError as error:
+        logger.warning("Writing a journey section failed: %s", error)
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except Exception as error:  # noqa: BLE001 - surfaced to the caller as a 502
+        logger.exception("Writing a journey section failed")
+        raise HTTPException(status_code=502, detail="Could not write the section.") from error
+    finally:
+        _journey_slots.release()
+
+    return {
+        "status": "ok",
+        "blocks": blocks,
+        "sources": [{"contentId": content_id, "title": name, "truncated": False, "summarized": summarized} for content_id, name, _text, summarized in ordered],
+    }
+
+
+class JourneySummaryMeta(BaseModel):
+    """A summary the backend holds for a content: which text it was made from and how long it is."""
+    contentId: str = Field(pattern=r"^[0-9]{1,18}$")
+    sourceHash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    chars: int = Field(ge=0, le=JOURNEY_LIMIT)
+
+
+class JourneyPlanRequest(BaseModel):
+    contentIds: list[str] = Field(min_length=1, max_length=12)
+    summaries: list[JourneySummaryMeta] = Field(default_factory=list, max_length=12)
+    # The contents the admin chose to summarise; when given, the answer also says what each is to be shortened to
+    summarize: Optional[list[str]] = Field(default=None, max_length=12)
+
+
+@app.post("/journey/plan")
+def journey_plan_endpoint(body: JourneyPlanRequest) -> dict:
+    """How big the linked contents are together and whether they fit, and, for the contents the admin chose to summarise, what each
+    is to be shortened to. Only reads the index: no model is called. Admin only."""
+    content_ids = _valid_ids(body.contentIds)
+    chosen = _valid_ids(body.summarize) if body.summarize else []
+    contents, pieces, _texts, problems = _read_contents(content_ids)
+    if problems:
+        return {"status": "problems", "problems": problems}
+    plan = plan_size(contents, {summary.contentId: (summary.sourceHash, summary.chars) for summary in body.summaries})
+    answer = {"status": "ok", **plan}
+    if body.summarize is not None:
+        result = plan_summarize(plan, chosen)
+        if result["feasible"]:
+            result["parts"] = {content_id: len(parts_for(pieces[content_id], target)) for content_id, target in result["targets"].items()}
+        answer["summarize"] = result
+    return answer
+
+
+class JourneySummaryPartRequest(BaseModel):
+    contentId: str = Field(pattern=r"^[0-9]{1,18}$")
+    # The hash of the text the plan was made from: the part is only summarised while the content is still that text
+    sourceHash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    part: int = Field(ge=0, le=500)
+    parts: int = Field(ge=1, le=500)
+    targetChars: int = Field(ge=1, le=JOURNEY_LIMIT)
+
+
+@app.post("/journey/summarize-part")
+def journey_summarize_part_endpoint(body: JourneySummaryPartRequest) -> dict:
+    """Shortens one part of one content to its share of the target. The backend asks part by part, so no call is long. Admin only."""
+    contents, pieces, texts, problems = _read_contents([body.contentId])
+    if problems:
+        raise HTTPException(status_code=400, detail=problems[0]["message"])
+    content = contents[0]
+    if content["hash"] != body.sourceHash:
+        raise HTTPException(status_code=409, detail="This content changed while it was being summarised. Start again.")
+    if content["chars"] > MAX_SUMMARIZE_CHARS or body.targetChars >= content["chars"] or body.targetChars < min_summary_chars(content["chars"]):
+        raise HTTPException(status_code=400, detail="This content can't be summarised to that size.")
+    parts = parts_for(pieces[body.contentId], body.targetChars)
+    if len(parts) != body.parts or body.part >= len(parts):
+        raise HTTPException(status_code=409, detail="This content changed while it was being summarised. Start again.")
+    target = part_targets(parts, body.targetChars)[body.part]
+
+    if not _journey_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Other sections are being written or summarised. Try again in a minute.")
+    try:
+        summary = summarize_part(parts[body.part], content["title"], body.part, len(parts), target)
+    except JourneyError as error:
+        logger.warning("Summarising a part failed: %s", error)
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except Exception as error:  # noqa: BLE001 - surfaced to the caller as a 502
+        logger.exception("Summarising a part failed")
+        raise HTTPException(status_code=502, detail="Could not summarise this part.") from error
+    finally:
+        _journey_slots.release()
+    return {"part": body.part, "parts": len(parts), "text": summary}

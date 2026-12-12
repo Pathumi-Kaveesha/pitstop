@@ -49,6 +49,15 @@ _ADMIN_ROUTES = (
     ("POST", re.compile(r"^/ingest-drive-link$")),
 )
 
+# Admin-only routes that are never called without a user: writing or summarising for a journey costs model calls, and checking one reads
+# the index, so a call with no token is refused and a call by an employee is too.
+_ADMIN_TOKEN_ROUTES = (
+    ("POST", re.compile(r"^/journey/section$")),
+    ("POST", re.compile(r"^/journey/check-block$")),
+    ("POST", re.compile(r"^/journey/plan$")),
+    ("POST", re.compile(r"^/journey/summarize-part$")),
+)
+
 # Only the key list is cached (for an hour), not each key, so a key the provider removes stops working at the next refresh.
 # A short timeout, so an unreachable key server can't hold every request for the library's default 30 seconds.
 _jwks_client = jwt.PyJWKClient(JWT_JWKS_URL, cache_keys=False, lifespan=3600, timeout=5)
@@ -86,6 +95,10 @@ def _signing_key_for(token: str):
 
 def _is_admin_route(method: str, path: str) -> bool:
     return any(method == allowed and pattern.fullmatch(path) for allowed, pattern in _ADMIN_ROUTES)
+
+
+def _is_admin_token_route(method: str, path: str) -> bool:
+    return any(method == allowed and pattern.fullmatch(path) for allowed, pattern in _ADMIN_TOKEN_ROUTES)
 
 
 def _groups_of(claims: dict) -> list[str]:
@@ -132,7 +145,8 @@ def verify_caller(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Invalid or expired user token.") from error
 
     groups = _groups_of(claims)
-    allowed_roles = {JWT_ADMIN_ROLE} if _is_admin_route(request.method, path) else {JWT_ADMIN_ROLE, JWT_EMPLOYEE_ROLE}
+    needs_admin = _is_admin_route(request.method, path) or _is_admin_token_route(request.method, path)
+    allowed_roles = {JWT_ADMIN_ROLE} if needs_admin else {JWT_ADMIN_ROLE, JWT_EMPLOYEE_ROLE}
     if not allowed_roles.intersection(groups):
         logger.warning("Rejected a user token without the needed role for %s %s", request.method, path)
         raise HTTPException(status_code=403, detail="Insufficient privileges.")
