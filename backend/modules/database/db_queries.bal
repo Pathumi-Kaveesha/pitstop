@@ -4897,18 +4897,23 @@ isolated function insertJourneySectionQuery(int routeId, string stage, string ti
     VALUES (${routeId}, ${stage}, ${title}, ${format}, ${prompt}, ${showSources}, ${sortOrder}, ${createdBy})
 `;
 
-# Query to change a section's title, format, instruction and whether sources show.
+# Query to change a section's title, format, instruction and whether sources show. A field that is not given stays as it is, decided in
+# this one statement, so a change made by someone else a moment ago is never written back over.
 #
 # + sectionId - The section
-# + title - The title
-# + format - The format
-# + prompt - The author instruction
-# + showSources - Whether the sources show under each part
+# + title - The new title, or nil to keep it
+# + format - The new format, or nil to keep it
+# + setPrompt - Whether the instruction is part of this change (it may be cleared with a nil prompt)
+# + prompt - The new author instruction, nil to clear it when setPrompt is true
+# + showSources - Whether the sources show under each part, or nil to keep it
 # + return - SQL parameterized query
-isolated function updateJourneySettingsQuery(int sectionId, string title, string format, string? prompt, boolean showSources)
+isolated function updateJourneySettingsQuery(int sectionId, string? title, string? format, boolean setPrompt, string? prompt, boolean? showSources)
         returns sql:ParameterizedQuery => `
     UPDATE generated_journey_section
-    SET title = ${title}, format = ${format}, prompt = ${prompt}, show_sources = ${showSources}
+    SET title = COALESCE(${title}, title),
+        format = COALESCE(${format}, format),
+        prompt = CASE WHEN ${setPrompt} THEN ${prompt} ELSE prompt END,
+        show_sources = COALESCE(${showSources}, show_sources)
     WHERE section_id = ${sectionId}
 `;
 

@@ -2466,19 +2466,19 @@ public isolated function createJourneySection(int routeId, string stage, string 
 # + settings - The changes
 # + return - JourneySectionMissingError or another error, or nil
 public isolated function updateJourneySettings(int sectionId, types:JourneySettings settings) returns error? {
-    types:AdminJourneySection|error? current = getAdminJourneySection(sectionId);
-    if current is error {
-        return current;
+    string?|error format = getJourneySectionFormat(sectionId);
+    if format is error {
+        return format;
     }
-    if current is () {
+    if format is () {
         return error JourneySectionMissingError("That section doesn't exist any more.");
     }
-    string? prompt = settings.hasKey("prompt") ? settings?.prompt : current.prompt;
+    boolean setPrompt = settings.hasKey("prompt");
+    string? prompt = setPrompt ? settings?.prompt : ();
     if prompt is string && prompt.trim() == "" {
         prompt = ();
     }
-    _ = check dbClient->execute(updateJourneySettingsQuery(sectionId, settings?.title ?: current.title,
-        settings?.format ?: current.format, prompt, settings?.showSources ?: current.showSources));
+    _ = check dbClient->execute(updateJourneySettingsQuery(sectionId, settings?.title, settings?.format, setPrompt, prompt, settings?.showSources));
 }
 
 # Mark that the AI starts writing a section's draft, unless it is already being written.
