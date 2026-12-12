@@ -146,6 +146,33 @@ def test_a_chosen_content_that_was_summarised_before_is_summarised_again_from_it
     assert chosen["feasible"] and chosen["targets"] == {"1": 200_000, "2": 200_000}
 
 
+def test_a_chosen_content_whose_current_summary_already_fits_its_share_keeps_it():
+    # A is 350,000 characters with a current 50,000-character summary; B is 360,000. Both chosen: A's summary stays, B takes the rest.
+    plan = summary.plan_size([content("1", 350_000), content("2", 360_000)], {"1": ("h1", 50_000)})
+    chosen = summary.plan_summarize(plan, ["1", "2"])
+    assert chosen["feasible"] and chosen["targets"] == {"2": 350_000}
+    assert 50_000 + chosen["targets"]["2"] <= LIMIT
+
+
+def test_a_chosen_content_whose_summary_is_too_big_for_its_share_is_summarised_again_from_its_full_text():
+    # A's current summary is 300,000, B is 360,000: each share is 200,000, so A's summary no longer fits and is made again.
+    plan = summary.plan_size([content("1", 350_000), content("2", 360_000)], {"1": ("h1", 300_000)})
+    chosen = summary.plan_summarize(plan, ["1", "2"])
+    assert chosen["feasible"] and chosen["targets"] == {"1": 200_000, "2": 200_000}
+
+
+def test_a_stale_summary_counts_by_the_full_length_so_it_stays_eligible_for_replacement():
+    plan = summary.plan_size([content("1", 350_000), content("2", 360_000)], {"1": ("old", 50_000)})
+    chosen = summary.plan_summarize(plan, ["1", "2"])
+    assert chosen["feasible"] and chosen["targets"] == {"1": 200_000, "2": 200_000}
+
+
+def test_choosing_only_contents_whose_current_summaries_fit_is_refused_as_nothing_to_do():
+    plan = summary.plan_size([content("1", 350_000), content("2", 360_000)], {"1": ("h1", 50_000), "2": ("h2", 60_000)})
+    refused = summary.plan_summarize(plan, ["1", "2"])
+    assert not refused["feasible"] and "already short enough" in refused["reason"] and refused["targets"] == {}
+
+
 # ---- parts
 
 def test_parts_hold_every_piece_in_order_and_are_never_longer_than_allowed():

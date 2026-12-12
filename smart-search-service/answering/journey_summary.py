@@ -94,7 +94,8 @@ def _refused(reason: str) -> dict:
 
 def plan_summarize(plan: dict, chosen: list[str]) -> dict:
     """What each chosen content must be shortened to so that everything fits: the room left after the contents that are not chosen
-    is shared fairly (a chosen content that is short enough keeps all of its text and is not summarised)."""
+    is shared fairly. Each chosen content counts by its effective length: its current summary when it has one, else its full text. A content
+    whose effective length already fits its share is left as it is (a short one keeps all of its text, one with a current summary keeps it)."""
     if not plan["usesSummaries"]:
         return _refused("The contents already fit, so nothing needs to be summarised.")
     by_id = {c["contentId"]: c for c in plan["contents"]}
@@ -104,11 +105,11 @@ def plan_summarize(plan: dict, chosen: list[str]) -> dict:
     remaining = LIMIT - sum(c["effectiveChars"] for c in plan["contents"] if c["contentId"] not in chosen)
     if remaining <= 0:
         return _refused(f"The contents you did not choose already use all {LIMIT:,} characters. Choose more contents to summarise.")
-    shares = fair_shares([by_id[content_id]["chars"] for content_id in chosen], remaining)
+    shares = fair_shares([by_id[content_id]["effectiveChars"] for content_id in chosen], remaining)
     targets: dict[str, int] = {}
     for content_id, share in zip(chosen, shares):
         content = by_id[content_id]
-        if share >= content["chars"]:
+        if share >= content["effectiveChars"]:
             continue
         if not content["canSummarize"]:
             return _refused(f"“{content['title']}” is too long to summarise (over {MAX_SUMMARIZE_CHARS:,} characters). Split it into smaller contents, or take it out.")
