@@ -39,7 +39,9 @@ isolated function loadJourneyPlan(int sectionId, int[] contentIds, int[]? choose
         log:printError(customError, rows);
         return <http:InternalServerError>{body: {message: customError}};
     }
+    // Only the contents linked now: a summary left behind by an unlink race must not push the list over the service's limit.
     smartsearch:JourneySummaryMeta[] metas = from database:JourneySummaryMetaRow row in rows
+        where contentIds.indexOf(row.contentId) !is ()
         select {contentId: row.contentId.toString(), sourceHash: row.sourceHash, chars: row.summaryChars};
     smartsearch:JourneyPlan|smartsearch:JourneyWriteRefused|error plan = trap smartsearch:planJourneySize(contentIds, metas, choose, userJwt);
     if plan is smartsearch:JourneyWriteError {
