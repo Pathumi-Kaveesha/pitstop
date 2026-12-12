@@ -5593,9 +5593,14 @@ service http:InterceptableService / on new http:Listener(9090) {
             return summaries;
         }
         string token = uuid:createType4AsString();
-        boolean|error started = database:startJourneyGeneration(sectionId, token, briefToKeep);
+        // A revision is of the draft read above: if another admin saved a new one meanwhile, nothing starts.
+        string? baseGeneratedAt = payload.edit && draftToChange is types:JourneyDraft ? draftToChange.generatedAt : ();
+        boolean|error started = database:startJourneyGeneration(sectionId, token, briefToKeep, baseGeneratedAt);
         if started is database:JourneySectionMissingError {
             return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
+        }
+        if started is database:JourneyStaleDraftError {
+            return <http:BadRequest>{body: {message: "The draft changed while this was starting. Look at the new draft, then change it again."}};
         }
         if started is error {
             string customError = "Error while starting to write the section";

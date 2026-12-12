@@ -2479,11 +2479,21 @@ public isolated function updateJourneySettings(int sectionId, types:JourneySetti
 # + sectionId - The section
 # + token - Identifies this writing
 # + prompt - The author instruction for this writing
-# + return - True when the writing started, false when one is running, JourneySectionMissingError or another error
-public isolated function startJourneyGeneration(int sectionId, string token, string? prompt) returns boolean|error {
+# + baseGeneratedAt - When the draft being revised was generated, or nil for a new writing; the writing does not start if the draft is another one by now
+# + return - True when the writing started, false when one is running, JourneySectionMissingError, JourneyStaleDraftError when the draft changed, or another error
+public isolated function startJourneyGeneration(int sectionId, string token, string? prompt, string? baseGeneratedAt = ()) returns boolean|error {
     _ = check requireJourneySection(sectionId);
-    sql:ExecutionResult started = check dbClient->execute(startJourneyGenerationQuery(sectionId, token, prompt));
-    return started.affectedRowCount == 1;
+    sql:ExecutionResult started = check dbClient->execute(startJourneyGenerationQuery(sectionId, token, prompt, baseGeneratedAt));
+    if started.affectedRowCount == 1 {
+        return true;
+    }
+    if baseGeneratedAt is string {
+        record {|string? generatedAt;|} now = check dbClient->queryRow(getJourneyDraftTimeQuery(sectionId));
+        if now.generatedAt != baseGeneratedAt {
+            return error JourneyStaleDraftError("The draft changed since this started.");
+        }
+    }
+    return false;
 }
 
 # Record that a writing did not give a draft. Nothing changes when the writing is not the current one any more.
