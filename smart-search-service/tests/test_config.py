@@ -215,3 +215,9 @@ def test_slim_reading_can_be_turned_off(raw):
 @pytest.mark.parametrize("raw", ["true", "1", "yes", "", "anything else"])
 def test_slim_reading_stays_on_for_every_other_value(raw):
     assert values("SLIM_READ_ENABLED", SLIM_READ_ENABLED=raw) == {"SLIM_READ_ENABLED": True}
+
+
+def test_the_journey_uses_the_answer_model_unless_given_its_own():
+    assert values("JOURNEY_MODEL", "JOURNEY_EFFORT") == {"JOURNEY_MODEL": "claude-sonnet-5", "JOURNEY_EFFORT": "low"}
+    own = values("JOURNEY_MODEL", "JOURNEY_EFFORT", JOURNEY_MODEL="claude-haiku-5-5", JOURNEY_EFFORT="off")
+    assert own == {"JOURNEY_MODEL": "claude-haiku-5-5", "JOURNEY_EFFORT": None}

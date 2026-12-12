@@ -476,3 +476,35 @@ def test_many_threads_claiming_the_same_document_all_get_different_generations(v
         generations = list(pool.map(lambda _: vs.claim_generation(document), range(24)))
     assert len(set(generations)) == 24
     assert sorted(generations) == list(range(min(generations), min(generations) + 24))
+
+
+# ---- reading a document's text back, for a journey section
+
+
+def test_a_documents_text_is_read_back_in_reading_order_with_the_tenth_piece_after_the_ninth(vs, document):
+    texts = [f"piece {n}" for n in range(12)]
+    generation = vs.claim_generation(document)
+    assert store(vs, document, generation, texts, title="Guide", pages=[1] * 12)
+    read = vs.get_document_passages(document)
+    assert [text for _, _, _, text in read] == texts
+    assert {(title, label) for title, _, label, _ in read} == {("Guide", "Page")}
+
+
+def test_pieces_are_read_by_page_first(vs, document):
+    generation = vs.claim_generation(document)
+    assert store(vs, document, generation, ["b", "a", "c"], pages=[2, 1, 2])
+    assert [text for _, _, _, text in vs.get_document_passages(document)] == ["a", "b", "c"]
+
+
+def test_a_document_that_is_not_indexed_reads_as_nothing(vs, document):
+    assert vs.get_document_passages(document) == []
+
+
+def test_only_that_documents_pieces_are_read(vs, document, new_id):
+    other = new_id()
+    try:
+        assert store(vs, document, vs.claim_generation(document), ["mine"])
+        assert store(vs, other, vs.claim_generation(other), ["theirs"])
+        assert [text for _, _, _, text in vs.get_document_passages(document)] == ["mine"]
+    finally:
+        vs.delete_document(other)

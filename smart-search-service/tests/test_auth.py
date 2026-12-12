@@ -270,3 +270,30 @@ def test_a_rotated_key_is_found_once_the_refresh_limit_has_passed(provider_keys,
 
     now[0] += auth._KEY_REFRESH_MIN_INTERVAL_SECONDS + 1
     assert check("GET", "/search", make_token(key=NEW_KEY, kid="k2")) == 200
+
+
+# ---- writing a journey section: admins only, never without a token
+
+
+def test_writing_a_journey_section_needs_a_token():
+    assert check("POST", "/journey/section") == 401
+
+
+def test_writing_a_journey_section_is_for_admins_only():
+    assert check("POST", "/journey/section", make_token(groups=(JWT_EMPLOYEE_ROLE,))) == 403
+    assert check("POST", "/journey/section", make_token(groups=(JWT_ADMIN_ROLE,))) == 200
+
+
+def test_a_near_miss_of_the_journey_route_is_a_user_route():
+    # Nothing else is under it: a path that only looks like it gets the ordinary rule, no tokenless pass.
+    assert check("POST", "/journey/section/extra") == 401
+    assert check("GET", "/journey/section") == 401
+
+
+# ---- the other journey routes are for admins only, and never without a token
+
+@pytest.mark.parametrize("path", ["/journey/check-block", "/journey/plan", "/journey/summarize-part"])
+def test_the_journey_routes_that_read_or_summarise_are_for_admins_only(path):
+    assert check("POST", path) == 401
+    assert check("POST", path, make_token(groups=(JWT_EMPLOYEE_ROLE,))) == 403
+    assert check("POST", path, make_token(groups=(JWT_ADMIN_ROLE,))) == 200
