@@ -5262,10 +5262,11 @@ isolated function getJourneyDraftInputsQuery(int sectionId) returns sql:Paramete
 #
 # + sectionId - The section
 # + generatedAt - When the draft the admin edited was generated
+# + format - The format the edited block was checked against: nothing is saved if the section is shown in another format by now
 # + blocks - The edited blocks, as JSON text
 # + editedBy - Email of the admin
 # + return - SQL parameterized query
-isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt, string blocks, string editedBy)
+isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt, string format, string blocks, string editedBy)
     returns sql:ParameterizedQuery => `
     UPDATE generated_journey_section
     SET generation_token = CASE WHEN generation_status = 'generating' THEN NULL ELSE generation_token END,
@@ -5285,6 +5286,7 @@ isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt,
     WHERE section_id = ${sectionId}
         AND draft_blocks IS NOT NULL
         AND DATE_FORMAT(draft_generated_at, '%Y-%m-%d %H:%i:%s') = ${generatedAt}
+        AND format = ${format}
         AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
 `;
 

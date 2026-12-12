@@ -2853,11 +2853,11 @@ public isolated function getJourneyDraftInputs(int sectionId) returns string?|er
 # + blocks - The edited blocks, as JSON text
 # + editedBy - Email of the admin
 # + return - JourneySectionMissingError, JourneyStaleDraftError when the draft changed or is being written, or another error, or nil
-public isolated function saveEditedJourneyDraft(int sectionId, string generatedAt, string blocks, string editedBy) returns error? {
+public isolated function saveEditedJourneyDraft(int sectionId, string generatedAt, string format, string blocks, string editedBy) returns error? {
     _ = check requireJourneySection(sectionId);
-    sql:ExecutionResult saved = check dbClient->execute(saveEditedJourneyDraftQuery(sectionId, generatedAt, blocks, editedBy));
+    sql:ExecutionResult saved = check dbClient->execute(saveEditedJourneyDraftQuery(sectionId, generatedAt, format, blocks, editedBy));
     if saved.affectedRowCount == 0 {
-        return error JourneyStaleDraftError("The draft changed, or is being written, since you opened it.");
+        return error JourneyStaleDraftError("The draft or its format changed, or the draft is being written, since you opened it.");
     }
 }
 
@@ -3127,7 +3127,8 @@ public isolated function allContentsExist(int[] contentIds) returns boolean|erro
 # + return - JourneySectionMissingError, JourneyStaleDraftError when the draft changed, or another error, or nil
 public isolated function saveMediaDraft(int sectionId, string? generatedAt, string blocks, string editedBy) returns error? {
     if generatedAt is string {
-        return saveEditedJourneyDraft(sectionId, generatedAt, blocks, editedBy);
+        // A section of contents only cannot be changed to another format, so "media" is the format it is saved against.
+        return saveEditedJourneyDraft(sectionId, generatedAt, "media", blocks, editedBy);
     }
     _ = check requireJourneySection(sectionId);
     sql:ExecutionResult saved = check dbClient->execute(saveFirstMediaDraftQuery(sectionId, blocks, editedBy));

@@ -5910,7 +5910,8 @@ service http:InterceptableService / on new http:Listener(9090) {
         if blocksText.length() > database:JOURNEY_MAX_STORED_LENGTH {
             return <http:BadRequest>{body: {message: "The section is too large to save."}};
         }
-        error? saved = database:saveEditedJourneyDraft(sectionId, payload.generatedAt, blocksText, admin);
+        // The block was checked against this format: if the section is shown in another by the time it is saved, nothing is saved.
+        error? saved = database:saveEditedJourneyDraft(sectionId, payload.generatedAt, section.format, blocksText, admin);
         if saved is database:JourneySectionMissingError {
             return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
         }
