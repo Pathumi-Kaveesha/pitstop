@@ -55,7 +55,13 @@ def _finish_at_sentence(text: str) -> str:
 
 # The page adds the real links itself, so a web address in what the model wrote is one it made up or copied from a
 # document: it is taken out, whatever the rules said.
-_WEB_ADDRESS = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+", re.IGNORECASE)
+# A bare address (no http or www) is taken out only when it names a site and then a path ("example.com/docs"), with one of the common
+# endings below: that keeps product names, file names and versions ("Node.js", "ASP.NET Core", "config.toml", "4.3.0", a lone "wso2.com").
+_WEB_ADDRESS = re.compile(
+    r"(?:https?://|www\.)[^\s<>\"')\]]+"
+    r"|(?<![\w@.\-/])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|io|dev|ai|co|app|cloud|lk|info)/[^\s<>\"')\]]*",
+    re.IGNORECASE,
+)
 
 
 def _without_address(match: re.Match[str]) -> str:

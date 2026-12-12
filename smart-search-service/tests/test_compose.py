@@ -47,6 +47,40 @@ def test_web_addresses_are_removed_with_the_gaps_they_leave(written, cleaned):
     assert compose.strip_links(written) == cleaned
 
 
+@pytest.mark.parametrize(
+    "written, cleaned",
+    [
+        ("See example.com/docs for more.", "See for more."),
+        ("Visit wso2.com/choreo/pricing.", "Visit."),
+        ("More at docs.example.io/a/b, then reply.", "More at, then reply."),
+        ("Try (example.org/start) now", "Try now"),
+        ("Two: a.com/x and b.dev/y!", "Two: and!"),
+        ("Mixed EXAMPLE.COM/Docs case", "Mixed case"),
+        ("https://a.com/x and b.com/y together", "and together"),
+    ],
+)
+def test_a_bare_address_with_a_path_is_removed_too(written, cleaned):
+    assert compose.strip_links(written) == cleaned
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Built with Node.js and Next.js",
+        "Runs on ASP.NET Core",
+        "Version 4.3.0 and 2201.13.1 are supported",
+        "Edit config.toml, then guide.pdf",
+        "Use it e.g. for sales, i.e. quickly",
+        "Learn more at wso2.com or ballerina.io",
+        "Plans 4.3.0/4.4.0 and TCP/IP and and/or",
+        "Write to team@example.com/x",
+        "A file docs/guide.md and src/app.js",
+    ],
+)
+def test_product_names_file_names_versions_and_a_lone_domain_are_kept(text):
+    assert compose.strip_links(text) == text
+
+
 def test_a_cut_off_text_ends_at_its_last_whole_sentence():
     assert compose._finish_at_sentence("One sentence here. Two sentences here. And then it stops mid") == (
         "One sentence here. Two sentences here."

@@ -50,6 +50,8 @@ def everything(value):
     "Go to www.evil.example/pay",
     "![x](https://evil.example/p.png)",
     "<a href=\"https://evil.example\">x</a>",
+    "See evil.example.com/login now",
+    "Go to EVIL.EXAMPLE.IO/Pay",
 ])
 def test_no_web_address_survives_in_any_text(text):
     out = finish(GOOD | {"paragraphs": [text]})[0]

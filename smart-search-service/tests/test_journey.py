@@ -113,6 +113,17 @@ def test_html_in_a_text_is_data_not_a_block_type():
     assert finish(block)[0]["paragraphs"] == ["<script>alert(1)</script> hello"]
 
 
+def test_a_bare_address_with_a_path_is_taken_out_of_every_text_but_product_names_stay():
+    block = EXAMPLES["cards-static"] | {"items": [{"title": "Docs at example.com/docs", "body": "Built with Node.js 4.3.0 on ASP.NET Core, see wso2.com", "sources": [1]}]}
+    item = finish(block, "cards-static")[0]["items"][0]
+    assert "example.com" not in item["title"] and item["title"] == "Docs at"
+    assert item["body"] == "Built with Node.js 4.3.0 on ASP.NET Core, see wso2.com"
+
+
+def test_the_summary_text_loses_a_bare_address_too():
+    assert journey._clean("Pricing is at example.com/pricing for Node.js users") == "Pricing is at for Node.js users"
+
+
 def test_web_addresses_are_taken_out_of_every_text():
     block = EXAMPLES["cards-static"] | {"items": [{"title": "See https://evil.example/x", "body": "or www.evil.example", "sources": [1]}]}
     item = finish(block, "cards-static")[0]["items"][0]
