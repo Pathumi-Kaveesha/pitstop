@@ -2935,6 +2935,17 @@ public isolated function startJourneySummaries(int sectionId, string token, stri
     }
 }
 
+# Whether this work still owns the summary of a content, so that a model call is only started for work that is still wanted.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + return - False when the content was unlinked or summarised again since, or an error
+public isolated function ownsJourneySummary(int sectionId, int contentId, string token) returns boolean|error {
+    int owned = check dbClient->queryRow(countOwnedJourneySummaryQuery(sectionId, contentId, token));
+    return owned > 0;
+}
+
 # Record how many parts of a content have been summarised.
 #
 # + sectionId - The section

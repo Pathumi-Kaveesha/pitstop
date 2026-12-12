@@ -148,7 +148,7 @@ isolated function recordJourneySummaryFailure(int sectionId, int contentId, stri
 isolated function summarizeJourneyContent(int sectionId, string token, types:JourneySummaryJob job, string? userJwt) returns string|error {
     string[] summarized = [];
     foreach int part in 0 ..< job.parts {
-        string text = check summarizeJourneyPartWhenFree(job, part, userJwt);
+        string text = check summarizeJourneyPartWhenFree(sectionId, token, job, part, userJwt);
         summarized.push(text);
         boolean moved = check database:updateJourneySummaryProgress(sectionId, job.contentId, token, part + 1);
         if !moved {
@@ -159,14 +159,21 @@ isolated function summarizeJourneyContent(int sectionId, string token, types:Jou
     return joined.length() > job.targetChars ? joined.substring(0, job.targetChars) : joined;
 }
 
-# One part, waiting for a free place for writing when the others are all taken.
+# One part, waiting for a free place for writing when the others are all taken. Before every attempt, the first and each one after a wait, it
+# is checked that this work still owns the content's summary, so no model call is started for work that is not wanted any more.
 #
+# + sectionId - The section
+# + token - Identifies this work
 # + job - The content
 # + part - Which part, from 0
 # + userJwt - The admin's login token
-# + return - The summary of the part, or an error
-isolated function summarizeJourneyPartWhenFree(types:JourneySummaryJob job, int part, string? userJwt) returns string|error {
+# + return - The summary of the part, JourneySummaryCancelledError when this is not the current work any more, or an error
+isolated function summarizeJourneyPartWhenFree(int sectionId, string token, types:JourneySummaryJob job, int part, string? userJwt) returns string|error {
     foreach int attempt in 1 ... JOURNEY_PART_TRIES {
+        boolean owned = check database:ownsJourneySummary(sectionId, job.contentId, token);
+        if !owned {
+            return error JourneySummaryCancelledError("Not the current work.");
+        }
         string|error text = smartsearch:summarizeJourneyPart(job.contentId, job.sourceHash, part, job.parts, job.targetChars, userJwt);
         if text is smartsearch:JourneyBusyError && attempt < JOURNEY_PART_TRIES {
             runtime:sleep(JOURNEY_PART_WAIT_SECONDS);

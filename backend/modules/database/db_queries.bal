@@ -5388,6 +5388,18 @@ isolated function startJourneySummaryQuery(int sectionId, types:JourneySummaryJo
         error = NULL, token = VALUES(token), progress_at = NOW(), created_by = VALUES(created_by)
 `;
 
+# Query to count the summaries of a content that this work still owns: one while it is the current work, none once the content was unlinked
+# or summarised again.
+#
+# + sectionId - The section
+# + contentId - The content
+# + token - Identifies this work
+# + return - SQL parameterized query
+isolated function countOwnedJourneySummaryQuery(int sectionId, int contentId, string token) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM generated_journey_summary
+    WHERE section_id = ${sectionId} AND content_id = ${contentId} AND token = ${token} AND status = 'summarizing'
+`;
+
 # Query to record how many parts of a content have been summarised, if this work is still the current one.
 #
 # + sectionId - The section
