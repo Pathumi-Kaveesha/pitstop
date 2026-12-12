@@ -4970,6 +4970,14 @@ isolated function getJourneyLinkedIdsQuery(int sectionId) returns sql:Parameteri
     WHERE jc.section_id = ${sectionId}
 `;
 
+# Query to count the sections' earlier drafts: one if there is a draft before the latest one to go back to, else none.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function countJourneyEarlierDraftQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM generated_journey_section WHERE section_id = ${sectionId} AND draft_previous_blocks IS NOT NULL
+`;
+
 # Query to count the writings of a section that are going on now (one older than the limit does not count).
 #
 # + sectionId - The section

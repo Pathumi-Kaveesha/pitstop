@@ -5847,13 +5847,17 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + sectionId - The section
     # + return - The section, or an error
     resource function post admin/journey/sections/[int sectionId]/undo(http:RequestContext ctx)
-        returns http:Ok|http:Forbidden|http:NotFound|http:Conflict|http:InternalServerError {
+        returns http:Ok|http:Forbidden|http:BadRequest|http:NotFound|http:Conflict|http:InternalServerError {
 
         string|http:Forbidden|http:InternalServerError admin = requireJourneyAdmin(ctx);
         if admin is http:Forbidden|http:InternalServerError {
             return admin;
         }
         error? undone = database:undoJourneyDraft(sectionId);
+        if undone is database:JourneyGeneratingError {
+            // Not a 409: the app words a 409 here as "no earlier draft", which is not what is wrong.
+            return <http:BadRequest>{body: {message: undone.message()}};
+        }
         if undone is database:JourneyNothingToUndoError {
             return <http:Conflict>{body: {message: undone.message()}};
         }

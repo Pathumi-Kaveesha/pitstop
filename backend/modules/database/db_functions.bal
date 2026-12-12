@@ -2526,12 +2526,28 @@ public isolated function failJourneyGeneration(int sectionId, string token, stri
 # Bring back the draft before the latest one, once.
 #
 # + sectionId - The section
-# + return - JourneySectionMissingError, JourneyNothingToUndoError or another error, or nil
+# + return - JourneySectionMissingError, JourneyGeneratingError while the AI is writing, JourneyNothingToUndoError or another error, or nil
 public isolated function undoJourneyDraft(int sectionId) returns error? {
     _ = check requireJourneySection(sectionId);
-    sql:ExecutionResult undone = check dbClient->execute(undoJourneyDraftQuery(sectionId));
-    if undone.affectedRowCount == 0 {
-        return error JourneyNothingToUndoError("There is no earlier draft to go back to.");
+    transaction {
+        error? refusal = ();
+        // The busy state and the earlier draft are read under one lock, so the reason given is the one that applies.
+        int _ = check dbClient->queryRow(lockJourneySectionQuery(sectionId));
+        int writingNow = check dbClient->queryRow(countJourneyWritingsNowQuery(sectionId));
+        int earlier = check dbClient->queryRow(countJourneyEarlierDraftQuery(sectionId));
+        if writingNow > 0 {
+            refusal = error JourneyGeneratingError("The AI is writing this section. Wait for it to finish, then go back to the earlier draft.");
+        } else if earlier == 0 {
+            refusal = error JourneyNothingToUndoError("There is no earlier draft to go back to.");
+        } else {
+            _ = check dbClient->execute(undoJourneyDraftQuery(sectionId));
+        }
+        if refusal is error {
+            rollback;
+            return refusal;
+        } else {
+            check commit;
+        }
     }
 }
 
