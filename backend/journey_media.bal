@@ -23,8 +23,9 @@ import ballerina/lang.regexp;
 // A "contents only" section shows contents the admin chose, large, instead of AI text: Library contents (by id) and links that exist
 // only in that section. This file checks what an admin sends and builds the block that is stored.
 
-// An address that may be framed or opened: https, a plain host (no user name or password), an optional port and path, no spaces or markup.
-final regexp:RegExp MEDIA_LINK = re `^https://[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[^\s<>"'\\]*)?$`;
+// An address that may be framed or opened: https, a plain host (no user name or password), an optional port, then an optional path, query or
+// fragment (which may follow the host at once: "https://example.com?q=1"), no spaces or markup.
+final regexp:RegExp MEDIA_LINK = re `^https://[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?(:[0-9]{1,5})?([/?#][^\s<>"'\\]*)?$`;
 
 // Characters that change the order text is read in: embedding, override and isolate controls.
 final regexp:RegExp MEDIA_DIRECTION_TEXT = re `[\u{202A}-\u{202E}\u{2066}-\u{2069}]`;
