@@ -586,6 +586,7 @@ CREATE TABLE IF NOT EXISTS `generated_journey_section` (
   `draft_previous_sources` mediumtext COMMENT 'The sources of the draft before the latest one',
   `draft_previous_generated_at` datetime DEFAULT NULL COMMENT 'When the draft before the latest one was generated',
   `draft_previous_basis_at` datetime DEFAULT NULL COMMENT 'The draft_basis_at of the draft before the latest one',
+  `draft_previous_generated_by` varchar(255) DEFAULT NULL COMMENT 'Email of the admin who wrote the draft before the latest one, given back by an undo',
   `generation_status` enum('idle','generating','failed') NOT NULL DEFAULT 'idle' COMMENT 'Whether the AI is writing the draft now',
   `generation_error` varchar(300) DEFAULT NULL COMMENT 'Why the last writing failed',
   `generation_problems` mediumtext COMMENT 'JSON list of the linked contents the last writing could not use, with the reasons',

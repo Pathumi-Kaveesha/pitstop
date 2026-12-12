@@ -5023,11 +5023,13 @@ isolated function undoJourneyDraftQuery(int sectionId) returns sql:Parameterized
         draft_sources = draft_previous_sources,
         draft_generated_at = draft_previous_generated_at,
         draft_basis_at = draft_previous_basis_at,
+        draft_generated_by = COALESCE(draft_previous_generated_by, draft_generated_by),
         draft_inputs = NULL,
         draft_previous_blocks = NULL,
         draft_previous_sources = NULL,
         draft_previous_generated_at = NULL,
-        draft_previous_basis_at = NULL
+        draft_previous_basis_at = NULL,
+        draft_previous_generated_by = NULL
     WHERE section_id = ${sectionId}
         AND draft_previous_blocks IS NOT NULL
         AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
@@ -5142,6 +5144,7 @@ isolated function saveJourneyDraftQuery(int sectionId, string token, string bloc
         draft_previous_sources = draft_sources,
         draft_previous_generated_at = draft_generated_at,
         draft_previous_basis_at = draft_basis_at,
+        draft_previous_generated_by = draft_generated_by,
         draft_basis_at = COALESCE(generation_started_at, NOW()),
         draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
         draft_generated_at = draft_latest_at,
@@ -5272,6 +5275,7 @@ isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt,
         draft_previous_sources = draft_sources,
         draft_previous_generated_at = draft_generated_at,
         draft_previous_basis_at = draft_basis_at,
+        draft_previous_generated_by = draft_generated_by,
         draft_basis_at = COALESCE(draft_basis_at, draft_generated_at),
         draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
         draft_generated_at = draft_latest_at,
@@ -5496,7 +5500,8 @@ isolated function saveFirstMediaDraftQuery(int sectionId, string blocks, string 
         draft_previous_blocks = NULL,
         draft_previous_sources = NULL,
         draft_previous_generated_at = NULL,
-        draft_previous_basis_at = NULL
+        draft_previous_basis_at = NULL,
+        draft_previous_generated_by = NULL
     WHERE section_id = ${sectionId} AND format = 'media' AND draft_blocks IS NULL
 `;
 
