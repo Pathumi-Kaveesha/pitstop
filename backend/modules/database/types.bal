@@ -1484,3 +1484,6 @@ public type JourneyNoDraftError distinct error;
 
 # The draft was generated again since the admin looked at it.
 public type JourneyStaleDraftError distinct error;
+
+# The contents linked to the section changed since the writing was asked for.
+public type JourneyLinksChangedError distinct error;

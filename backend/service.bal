@@ -5503,6 +5503,9 @@ service http:InterceptableService / on new http:Listener(9090) {
         if saved is database:JourneyContentMissingError {
             return <http:BadRequest>{body: {message: "A content you picked doesn't exist any more."}};
         }
+        if saved is database:JourneyGeneratingError {
+            return <http:BadRequest>{body: {message: "The AI is writing this section. Wait for it to finish, then change its contents."}};
+        }
         if saved is error {
             return journeyChangeFailed(saved, "Error while linking the contents");
         }
@@ -5595,12 +5598,15 @@ service http:InterceptableService / on new http:Listener(9090) {
         string token = uuid:createType4AsString();
         // A revision is of the draft read above: if another admin saved a new one meanwhile, nothing starts.
         string? baseGeneratedAt = payload.edit && draftToChange is types:JourneyDraft ? draftToChange.generatedAt : ();
-        boolean|error started = database:startJourneyGeneration(sectionId, token, briefToKeep, baseGeneratedAt);
+        boolean|error started = database:startJourneyGeneration(sectionId, token, briefToKeep, contentIds, baseGeneratedAt);
         if started is database:JourneySectionMissingError {
             return <http:NotFound>{body: {message: "That section doesn't exist any more."}};
         }
         if started is database:JourneyStaleDraftError {
             return <http:BadRequest>{body: {message: "The draft changed while this was starting. Look at the new draft, then change it again."}};
+        }
+        if started is database:JourneyLinksChangedError {
+            return <http:BadRequest>{body: {message: "The linked contents changed while this was starting. Check them, then try again."}};
         }
         if started is error {
             string customError = "Error while starting to write the section";

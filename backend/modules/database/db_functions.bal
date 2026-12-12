@@ -2479,11 +2479,14 @@ public isolated function updateJourneySettings(int sectionId, types:JourneySetti
 # + sectionId - The section
 # + token - Identifies this writing
 # + prompt - The author instruction for this writing
+# + linkedContentIds - The linked contents the writing was asked for, in their order; the writing does not start if the links are other ones by now
 # + baseGeneratedAt - When the draft being revised was generated, or nil for a new writing; the writing does not start if the draft is another one by now
-# + return - True when the writing started, false when one is running, JourneySectionMissingError, JourneyStaleDraftError when the draft changed, or another error
-public isolated function startJourneyGeneration(int sectionId, string token, string? prompt, string? baseGeneratedAt = ()) returns boolean|error {
+# + return - True when the writing started, false when one is running, JourneySectionMissingError, JourneyStaleDraftError when the draft changed, JourneyLinksChangedError when the links changed, or another error
+public isolated function startJourneyGeneration(int sectionId, string token, string? prompt, int[] linkedContentIds, string? baseGeneratedAt = ()) returns boolean|error {
     _ = check requireJourneySection(sectionId);
-    sql:ExecutionResult started = check dbClient->execute(startJourneyGenerationQuery(sectionId, token, prompt, baseGeneratedAt));
+    string linkedIds = string:'join(",", ...from int id in linkedContentIds
+        select id.toString());
+    sql:ExecutionResult started = check dbClient->execute(startJourneyGenerationQuery(sectionId, token, prompt, linkedIds, baseGeneratedAt));
     if started.affectedRowCount == 1 {
         return true;
     }
@@ -2492,6 +2495,10 @@ public isolated function startJourneyGeneration(int sectionId, string token, str
         if now.generatedAt != baseGeneratedAt {
             return error JourneyStaleDraftError("The draft changed since this started.");
         }
+    }
+    record {|string linked;|} linksNow = check dbClient->queryRow(getJourneyLinkedIdsQuery(sectionId));
+    if linksNow.linked != linkedIds {
+        return error JourneyLinksChangedError("The linked contents changed since this started.");
     }
     return false;
 }
@@ -2593,8 +2600,15 @@ public isolated function setJourneySectionContents(int sectionId, int[] contentI
         if routeId is int && contentIds.length() > 0 {
             live = check dbClient->queryRow(countLiveContentsQuery(contentIds));
         }
+        // A writing reads the contents linked when it starts: changing them meanwhile would leave a draft written from other contents.
+        int writingNow = 0;
+        if routeId is int {
+            writingNow = check dbClient->queryRow(countJourneyWritingsNowQuery(sectionId));
+        }
         if routeId is error {
             refusal = routeId;
+        } else if writingNow > 0 {
+            refusal = error JourneyGeneratingError("The AI is writing this section. Wait for it to finish, then change its contents.");
         } else if live != contentIds.length() {
             refusal = error JourneyContentMissingError("A content you picked doesn't exist any more.");
         } else {

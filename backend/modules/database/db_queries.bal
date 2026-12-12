@@ -4922,9 +4922,10 @@ isolated function updateJourneySettingsQuery(int sectionId, string? title, strin
 # + sectionId - The section
 # + token - Identifies this writing
 # + prompt - The author instruction to keep for the section, or nothing to keep the one it has
+# + linkedIds - The ids of the linked contents the writing was asked for, in their order, joined by commas: nothing starts if the links are other ones by now
 # + baseGeneratedAt - When the draft being revised was generated: nothing starts if the draft is another one by now. Nil for a new writing.
 # + return - SQL parameterized query
-isolated function startJourneyGenerationQuery(int sectionId, string token, string? prompt, string? baseGeneratedAt) returns sql:ParameterizedQuery => `
+isolated function startJourneyGenerationQuery(int sectionId, string token, string? prompt, string linkedIds, string? baseGeneratedAt) returns sql:ParameterizedQuery => `
     UPDATE generated_journey_section
     SET generation_status = 'generating',
         generation_error = NULL,
@@ -4934,12 +4935,39 @@ isolated function startJourneyGenerationQuery(int sectionId, string token, strin
         prompt = COALESCE(${prompt}, prompt)
     WHERE section_id = ${sectionId}
         AND (${baseGeneratedAt} IS NULL OR DATE_FORMAT(draft_generated_at, '%Y-%m-%d %H:%i:%s') = ${baseGeneratedAt})
+        AND ${linkedIds} = COALESCE((
+            SELECT GROUP_CONCAT(jc.content_id ORDER BY jc.sort_order, jc.content_id SEPARATOR ',')
+            FROM generated_journey_section_content jc
+            INNER JOIN content c ON c.content_id = jc.content_id AND COALESCE(c.is_deleted, 0) = 0
+            WHERE jc.section_id = generated_journey_section.section_id
+        ), '')
         AND (generation_status <> 'generating' OR generation_started_at < NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE)
         AND NOT EXISTS (
             SELECT 1 FROM generated_journey_summary gs
             WHERE gs.section_id = generated_journey_section.section_id
                 AND gs.status = 'summarizing' AND gs.progress_at >= NOW() - INTERVAL ${JOURNEY_SUMMARY_STALE_MINUTES} MINUTE
         )
+`;
+
+# Query to get the ids of the live contents linked to a section, in their order, joined by commas.
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function getJourneyLinkedIdsQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT COALESCE(GROUP_CONCAT(jc.content_id ORDER BY jc.sort_order, jc.content_id SEPARATOR ','), '') AS linked
+    FROM generated_journey_section_content jc
+    INNER JOIN content c ON c.content_id = jc.content_id AND COALESCE(c.is_deleted, 0) = 0
+    WHERE jc.section_id = ${sectionId}
+`;
+
+# Query to count the writings of a section that are going on now (one older than the limit does not count).
+#
+# + sectionId - The section
+# + return - SQL parameterized query
+isolated function countJourneyWritingsNowQuery(int sectionId) returns sql:ParameterizedQuery => `
+    SELECT COUNT(*) FROM generated_journey_section
+    WHERE section_id = ${sectionId} AND generation_status = 'generating'
+        AND generation_started_at >= NOW() - INTERVAL ${JOURNEY_GENERATION_STALE_MINUTES} MINUTE
 `;
 
 # Query to get when a section's draft was generated.
