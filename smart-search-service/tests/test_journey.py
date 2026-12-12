@@ -681,6 +681,61 @@ def test_a_rate_limit_that_came_late_is_not_asked_again_either(monkeypatch):
     assert len(fake.calls) == 1
 
 
+def timed_calls(monkeypatch, *calls):
+    """A model whose calls each take their own time on a clock the test moves: (seconds, reply) for each."""
+    clock = [0.0]
+    fake = FakeClaude()
+    plan = list(calls)
+
+    def create(**request):
+        fake.calls.append(request)
+        seconds, reply_ = plan.pop(0)
+        clock[0] += seconds
+        if isinstance(reply_, Exception):
+            raise reply_
+        return reply_
+
+    fake.messages = types.SimpleNamespace(create=create)
+    monkeypatch.setattr(journey, "_client", fake)
+    monkeypatch.setattr(journey, "time", types.SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: clock[0]))
+    return fake
+
+
+def test_a_second_try_after_an_unusable_reply_gets_only_what_is_left_of_the_deadline(monkeypatch):
+    # The first reply takes 90 s and is junk; the second would take 130 s, but it may only use what is left of the 185 s.
+    fake = timed_calls(monkeypatch, (90.0, reply("not json at all")), (130.0, reply(GOOD)))
+    assert journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 2
+    assert fake.calls[0]["timeout"].read == journey.JOURNEY_GENERATION_TIMEOUT_SECONDS
+    assert fake.calls[1]["timeout"].read == journey.JOURNEY_GENERATION_TIMEOUT_SECONDS - 90.0
+
+
+def test_no_second_try_after_an_unusable_reply_that_came_too_late(monkeypatch):
+    fake = timed_calls(monkeypatch, (120.0, reply("not json at all")), (10.0, reply(GOOD)))
+    with pytest.raises(journey.UnusableReply):
+        journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 1
+
+
+def test_the_second_try_is_made_only_when_the_minimum_time_is_left(monkeypatch):
+    enough = journey.JOURNEY_GENERATION_TIMEOUT_SECONDS - journey.JOURNEY_MIN_RETRY_SECONDS
+    fake = timed_calls(monkeypatch, (enough, reply("not json at all")), (5.0, reply(GOOD)))
+    assert journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 2
+    assert fake.calls[1]["timeout"].read == journey.JOURNEY_MIN_RETRY_SECONDS
+    fake = timed_calls(monkeypatch, (enough + 1, reply("not json at all")), (5.0, reply(GOOD)))
+    with pytest.raises(journey.UnusableReply):
+        journey.write_section("Pitch", SOURCES)
+    assert len(fake.calls) == 1
+
+
+def test_a_server_error_retry_and_an_unusable_reply_retry_share_the_one_deadline(monkeypatch):
+    # A server error after 40 s is asked again (145 s left), that reply is junk after 60 s more (85 s left): the second try gets 85 s, not 185.
+    fake = timed_calls(monkeypatch, (40.0, status_error(503)), (60.0, reply("not json at all")), (10.0, reply(GOOD)))
+    assert journey.write_section("Pitch", SOURCES)
+    assert [call["timeout"].read for call in fake.calls] == [185.0, 145.0, 85.0]
+
+
 # ---- a block sent in is bounded
 
 def test_a_huge_current_block_is_refused(server):

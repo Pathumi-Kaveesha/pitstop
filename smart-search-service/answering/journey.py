@@ -485,13 +485,14 @@ def _what_went_wrong(error: Exception | None) -> str:
     return "Could not reach the model. Try again in a moment."
 
 
-def _ask(prompt: str, max_tokens: int, system: str = SYSTEM_PROMPT, cut_ok: bool = False) -> str:
+def _ask(prompt: str, max_tokens: int, system: str = SYSTEM_PROMPT, cut_ok: bool = False, deadline: Optional[float] = None) -> str:
     """One call to Claude, with the same retries an answer has. Returns the text of the reply. A reply that stopped because it ran out
-    of room is an error, unless `cut_ok` says the caller can use what there is (a summary is cut at a sentence anyway)."""
+    of room is an error, unless `cut_ok` says the caller can use what there is (a summary is cut at a sentence anyway). `deadline` is the
+    time (on the monotonic clock) by which an answer is still of use; without one, this call gets the whole budget."""
     last_error: Exception | None = None
     overall = time.monotonic()
     # The whole of this call, retries included, gets one budget: the backend gives up soon after it, so an answer that comes later is wasted.
-    deadline = overall + JOURNEY_GENERATION_TIMEOUT_SECONDS
+    deadline = overall + JOURNEY_GENERATION_TIMEOUT_SECONDS if deadline is None else deadline
     for attempt in range(GENERATION_MAX_RETRIES + 1):
         started = time.monotonic()
         left = max(1.0, deadline - started)
@@ -575,14 +576,15 @@ def write_section(
     prompt = build_prompt(title, sources, fmt, instruction, revising)
     max_tokens = FORMATS[fmt][2]
     last_error: JourneyError | None = None
-    started = time.monotonic()
+    # Both tries share one deadline. The backend gives up at 200 s, so 185 s leaves about 15 s to read the contents and send the answer back.
+    deadline = time.monotonic() + JOURNEY_GENERATION_TIMEOUT_SECONDS
     for attempt in range(2):
         try:
-            return finish_section(parse_reply(_ask(prompt, max_tokens)), len(sources), fmt)
+            return finish_section(parse_reply(_ask(prompt, max_tokens, deadline=deadline)), len(sources), fmt)
         except UnusableReply as error:
             last_error = error
-            # A second call takes about as long as the first, and the backend gives up at 200 s: it is only made when two calls fit.
-            if time.monotonic() - started > JOURNEY_GENERATION_TIMEOUT_SECONDS / 2:
+            # The second try gets only what is left of the deadline, and only when that is enough to write a section.
+            if attempt == 0 and deadline - time.monotonic() < JOURNEY_MIN_RETRY_SECONDS:
                 logger.warning("The first reply could not be used, and there is no time for a second try")
                 break
     raise last_error  # type: ignore[misc]
