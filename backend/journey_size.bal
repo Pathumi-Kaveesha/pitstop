@@ -129,7 +129,35 @@ isolated function checkJourneySize(int sectionId, int[] contentIds, string? user
         log:printError(customError, texts);
         return <http:InternalServerError>{body: {message: customError}};
     }
+    // The summaries were read after the plan was made: if another run replaced one meanwhile, the plan's "fits" is no longer true of what would
+    // be sent, so the admin is sent back to the sizes instead of a writing being accepted that would then fail.
+    if !summariesMatchPlan(plan, texts) {
+        return <http:Conflict>{body: {code: "toolong", message: "The summaries of this section changed while this was starting. Check the sizes, then try again."}};
+    }
     return from database:JourneySummaryTextRow text in texts
         where used.hasKey(text.contentId.toString())
         select {contentId: text.contentId.toString(), sourceHash: text.sourceHash, text: text.summary};
+}
+
+# Whether the summaries read are the very ones the plan counted: each content the plan counted by its summary has a ready summary made from
+# the same text, with the length the plan used.
+#
+# + plan - What the Smart Search service said about the sizes
+# + texts - The ready summaries, with their text
+# + return - True when every summary the plan counted is there as counted
+isolated function summariesMatchPlan(smartsearch:JourneyPlan plan, database:JourneySummaryTextRow[] texts) returns boolean {
+    map<database:JourneySummaryTextRow> byContent = {};
+    foreach database:JourneySummaryTextRow text in texts {
+        byContent[text.contentId.toString()] = text;
+    }
+    foreach smartsearch:JourneyPlanContent content in plan.contents {
+        if content.state != "summarized" {
+            continue;
+        }
+        database:JourneySummaryTextRow? text = byContent[content.contentId];
+        if text is () || text.sourceHash != content.hash || text.summary.length() != content.effectiveChars {
+            return false;
+        }
+    }
+    return true;
 }
