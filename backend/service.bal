@@ -4713,7 +4713,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             string upperHeader = xFrameOptions.toUpperAscii();
             if (upperHeader == "DENY" || upperHeader == "SAMEORIGIN") {
                 return <types:PreviewStatusResponse>{
-                    body: { status: "RESTRICTED", reason: "Embedding blocked via X-Frame-Options: " + xFrameOptions }
+                    body: { status: "RESTRICTED", reason: "Embedding is blocked by the site (X-Frame-Options)" }
                 };
             }
         }
