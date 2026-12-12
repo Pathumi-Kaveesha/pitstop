@@ -30,7 +30,9 @@ final regexp:RegExp LINK_CONTROL_TEXT = re `[\u{0}-\u{1F}\u{7F}]`;
 
 final regexp:RegExp DOTTED_IPV4 = re `^[0-9]{1,3}(\.[0-9]{1,3}){3}$`;
 
-final regexp:RegExp NUMBER_LIKE_HOST = re `^[0-9a-fA-FxX.]+$`;
+// A host whose last part is a number is read as a number address by browsers and many tools ("2130706433", "0x7f.1", "0177.0.0.1", "127.1"). A
+// name that only uses the letters a to f ("cafe.de") is an ordinary name: its last part is not a number.
+final regexp:RegExp LAST_LABEL_IS_NUMBER = re `^([A-Za-z0-9.\-]*\.)?([0-9]+|0[xX][0-9a-fA-F]*)$`;
 
 // Names that are only meant for inside a network.
 final readonly & string[] INTERNAL_SUFFIXES = [".localhost", ".local", ".localdomain", ".internal", ".intranet", ".lan", ".home", ".corp", ".private"];
@@ -160,7 +162,7 @@ isolated function isSafeToVisit(string url) returns boolean {
         return isPublicIpv4(bare);
     }
     // Numbers written in other ways ("2130706433", "0x7f.1") are read as addresses by some tools and not by others: not visited.
-    if NUMBER_LIKE_HOST.isFullMatch(bare) || bare == "localhost" || !bare.includes(".") || bare.endsWith(".") {
+    if LAST_LABEL_IS_NUMBER.isFullMatch(bare) || bare == "localhost" || !bare.includes(".") || bare.endsWith(".") {
         return false;
     }
     foreach string suffix in INTERNAL_SUFFIXES {
