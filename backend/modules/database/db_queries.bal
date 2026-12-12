@@ -5066,6 +5066,7 @@ isolated function insertJourneyLinkQuery(int sectionId, int contentId, int sortO
     INSERT INTO generated_journey_section_content (section_id, content_id, sort_order) VALUES (${sectionId}, ${contentId}, ${sortOrder})
 `;
 
+// draft_latest_at is set before draft_generated_at, which takes its value: MySQL applies the assignments of one UPDATE in the order written.
 # Query to save a new draft. The time it was generated grows with every draft of the section, even within the same second, so the
 # time identifies the draft.
 #
@@ -5082,7 +5083,8 @@ isolated function saveJourneyDraftQuery(int sectionId, string token, string bloc
     SET draft_previous_blocks = draft_blocks,
         draft_previous_sources = draft_sources,
         draft_previous_generated_at = draft_generated_at,
-        draft_generated_at = GREATEST(NOW(), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
+        draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
+        draft_generated_at = draft_latest_at,
         draft_blocks = ${blocks},
         draft_sources = ${sources},
         draft_generated_by = ${generatedBy},
@@ -5209,7 +5211,8 @@ isolated function saveEditedJourneyDraftQuery(int sectionId, string generatedAt,
         draft_previous_blocks = draft_blocks,
         draft_previous_sources = draft_sources,
         draft_previous_generated_at = draft_generated_at,
-        draft_generated_at = GREATEST(NOW(), draft_generated_at + INTERVAL 1 SECOND),
+        draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
+        draft_generated_at = draft_latest_at,
         draft_blocks = ${blocks},
         draft_generated_by = ${editedBy},
         draft_inputs = NULL
@@ -5424,7 +5427,8 @@ isolated function saveFirstMediaDraftQuery(int sectionId, string blocks, string 
     SET draft_blocks = ${blocks},
         draft_sources = '[]',
         draft_generated_by = ${editedBy},
-        draft_generated_at = NOW(),
+        draft_latest_at = GREATEST(NOW(), COALESCE(draft_latest_at + INTERVAL 1 SECOND, NOW()), COALESCE(draft_generated_at + INTERVAL 1 SECOND, NOW())),
+        draft_generated_at = draft_latest_at,
         draft_inputs = NULL,
         draft_previous_blocks = NULL,
         draft_previous_sources = NULL,

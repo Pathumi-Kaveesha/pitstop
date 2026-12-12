@@ -574,6 +574,7 @@ CREATE TABLE IF NOT EXISTS `generated_journey_section` (
   `draft_generated_by` varchar(255) DEFAULT NULL COMMENT 'Email of the admin who generated the draft',
   `draft_inputs` varchar(1100) DEFAULT NULL COMMENT 'The format and instruction the draft was written with, to warn when writing again would change nothing',
   `draft_generated_at` datetime DEFAULT NULL COMMENT 'When the draft was generated; grows with every generate',
+  `draft_latest_at` datetime DEFAULT NULL COMMENT 'The latest draft time ever given to this section; a new draft is always later, so a time is never given twice even after an undo',
   `published_blocks` mediumtext COMMENT 'The text sellers see, as JSON',
   `published_sources` mediumtext COMMENT 'JSON list of the contents the published text was written from',
   `published_by` varchar(255) DEFAULT NULL COMMENT 'Email of the admin who published it',
