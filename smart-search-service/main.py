@@ -1088,23 +1088,26 @@ def journey_section_endpoint(body: JourneySectionRequest) -> dict:
     if body.format not in FORMATS:
         raise HTTPException(status_code=400, detail="That format is not available.")
 
-    contents, _pieces, texts, problems = _read_contents(content_ids)
-    if problems:
-        return {"status": "problems", "problems": problems}
-
-    summary_texts = {summary.contentId: summary.text for summary in body.summaries}
-    plan = plan_size(contents, {summary.contentId: (summary.sourceHash, len(summary.text)) for summary in body.summaries})
-    if not plan["fits"]:
-        return {"status": "toolong", "plan": plan}
-    ordered = []
-    for content in plan["contents"]:
-        use_summary = plan["usesSummaries"] and content["state"] == "summarized"
-        ordered.append((content["contentId"], content["title"], summary_texts[content["contentId"]] if use_summary else texts[content["contentId"]], use_summary))
-
+    # The place is taken first: a busy service answers at once, before it reads the contents from the index.
     if not _journey_slots.acquire(blocking=False):
         raise HTTPException(status_code=429, detail="Other sections are being written or summarised. Try again in a minute.")
     try:
+        contents, _pieces, texts, problems = _read_contents(content_ids)
+        if problems:
+            return {"status": "problems", "problems": problems}
+
+        summary_texts = {summary.contentId: summary.text for summary in body.summaries}
+        plan = plan_size(contents, {summary.contentId: (summary.sourceHash, len(summary.text)) for summary in body.summaries})
+        if not plan["fits"]:
+            return {"status": "toolong", "plan": plan}
+        ordered = []
+        for content in plan["contents"]:
+            use_summary = plan["usesSummaries"] and content["state"] == "summarized"
+            ordered.append((content["contentId"], content["title"], summary_texts[content["contentId"]] if use_summary else texts[content["contentId"]], use_summary))
+
         blocks = write_section(title, [(name, text) for _id, name, text, _summarized in ordered], body.format, body.prompt, body.current)
+    except HTTPException:
+        raise
     except JourneyError as error:
         logger.warning("Writing a journey section failed: %s", error)
         raise HTTPException(status_code=502, detail=str(error)) from error
@@ -1166,23 +1169,25 @@ class JourneySummaryPartRequest(BaseModel):
 @app.post("/journey/summarize-part")
 def journey_summarize_part_endpoint(body: JourneySummaryPartRequest) -> dict:
     """Shortens one part of one content to its share of the target. The backend asks part by part, so no call is long. Admin only."""
-    contents, pieces, texts, problems = _read_contents([body.contentId])
-    if problems:
-        raise HTTPException(status_code=400, detail=problems[0]["message"])
-    content = contents[0]
-    if content["hash"] != body.sourceHash:
-        raise HTTPException(status_code=409, detail="This content changed while it was being summarised. Start again.")
-    if content["chars"] > MAX_SUMMARIZE_CHARS or body.targetChars >= content["chars"] or body.targetChars < min_summary_chars(content["chars"]):
-        raise HTTPException(status_code=400, detail="This content can't be summarised to that size.")
-    parts = parts_for(pieces[body.contentId], body.targetChars)
-    if len(parts) != body.parts or body.part >= len(parts):
-        raise HTTPException(status_code=409, detail="This content changed while it was being summarised. Start again.")
-    target = part_targets(parts, body.targetChars)[body.part]
-
+    # The place is taken first: a busy service answers at once, before it reads and splits the content (up to 2,000,000 characters).
     if not _journey_slots.acquire(blocking=False):
         raise HTTPException(status_code=429, detail="Other sections are being written or summarised. Try again in a minute.")
     try:
+        contents, pieces, texts, problems = _read_contents([body.contentId])
+        if problems:
+            raise HTTPException(status_code=400, detail=problems[0]["message"])
+        content = contents[0]
+        if content["hash"] != body.sourceHash:
+            raise HTTPException(status_code=409, detail="This content changed while it was being summarised. Start again.")
+        if content["chars"] > MAX_SUMMARIZE_CHARS or body.targetChars >= content["chars"] or body.targetChars < min_summary_chars(content["chars"]):
+            raise HTTPException(status_code=400, detail="This content can't be summarised to that size.")
+        parts = parts_for(pieces[body.contentId], body.targetChars)
+        if len(parts) != body.parts or body.part >= len(parts):
+            raise HTTPException(status_code=409, detail="This content changed while it was being summarised. Start again.")
+        target = part_targets(parts, body.targetChars)[body.part]
         summary = summarize_part(parts[body.part], content["title"], body.part, len(parts), target)
+    except HTTPException:
+        raise
     except JourneyError as error:
         logger.warning("Summarising a part failed: %s", error)
         raise HTTPException(status_code=502, detail=str(error)) from error

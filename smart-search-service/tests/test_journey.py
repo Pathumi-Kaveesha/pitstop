@@ -523,6 +523,21 @@ def test_a_failure_to_read_the_index_is_a_server_error(server, monkeypatch):
     assert server.call({"title": "Pitch", "contentIds": ["1"]}).status_code == 500
 
 
+def test_a_busy_service_answers_before_it_reads_the_contents(server, monkeypatch):
+    held = [server.main._journey_slots.acquire(blocking=False) for _ in range(server.main._MAX_JOURNEY_WRITES)]
+
+    def must_not_read(_ids):
+        raise AssertionError("the contents were read although the service was busy")
+
+    monkeypatch.setattr(server.main, "_read_contents", must_not_read)
+    try:
+        assert server.call({"title": "Pitch", "contentIds": ["1"]}).status_code == 429
+    finally:
+        for got in held:
+            if got:
+                server.main._journey_slots.release()
+
+
 def test_only_a_few_sections_are_written_at_once(server):
     indexed(server, "1")
     held = [server.main._journey_slots.acquire(blocking=False) for _ in range(server.main._MAX_JOURNEY_WRITES)]
