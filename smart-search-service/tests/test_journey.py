@@ -124,6 +124,35 @@ def test_the_summary_text_loses_a_bare_address_too():
     assert journey._clean("Pricing is at example.com/pricing for Node.js users") == "Pricing is at for Node.js users"
 
 
+def test_a_paragraph_cited_only_by_true_is_dropped_and_a_sibling_cited_by_the_number_one_is_kept():
+    block = TEXT | {"paragraphs": ["cited by true", "cited by one"], "paragraphSources": [[True], [1]]}
+    out = finish(block, "text", 1)[0]
+    assert out["paragraphs"] == ["cited by one"]
+    assert out["paragraphSources"] == [[1]]
+
+
+def test_a_boolean_among_real_source_numbers_is_taken_out_and_the_numbers_stay():
+    block = TEXT | {"paragraphs": ["mixed"], "paragraphSources": [[True, 2, False]], "bullets": ["b"], "bulletSources": [[1, True]]}
+    out = finish(block, "text", 2)[0]
+    assert out["paragraphSources"] == [[2]]
+    assert out["bulletSources"] == [[1]]
+
+
+def test_booleans_are_not_source_numbers_in_any_part_of_any_block():
+    cards = EXAMPLES["cards-static"] | {"items": [{"title": "T", "body": "b", "sources": [True]}, {"title": "U", "body": "b", "sources": [1]}]}
+    assert [c["title"] for c in finish(cards, "cards-static", 1)[0]["items"]] == ["U"]
+    table = EXAMPLES["table"] | {"rows": [["a", "b"], ["c", "d"]], "rowSources": [[True], [1]]}
+    assert finish(table, "table", 1)[0]["rows"] == [["c", "d"]]
+    callout = {"type": "callout", "kind": "info", "text": "A fact.", "sources": [True]}
+    with pytest.raises(journey.UnusableReply):
+        finish(callout, "callout", 1)
+
+
+def test_an_edited_part_may_have_no_source_and_a_boolean_is_just_no_source():
+    block = TEXT | {"paragraphs": ["by hand"], "paragraphSources": [[True]]}
+    assert journey.check_edited_block(block, 1, "text")["paragraphs"] == ["by hand"]
+
+
 def test_web_addresses_are_taken_out_of_every_text():
     block = EXAMPLES["cards-static"] | {"items": [{"title": "See https://evil.example/x", "body": "or www.evil.example", "sources": [1]}]}
     item = finish(block, "cards-static")[0]["items"][0]

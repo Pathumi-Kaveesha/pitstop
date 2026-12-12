@@ -30,7 +30,7 @@ from typing import Annotated, Literal, Optional, Union
 
 import anthropic
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError
 
 from answering.compose import _finish_at_sentence, strip_links
 from config import (
@@ -97,8 +97,13 @@ class UnusableReply(JourneyError):
 Short = Annotated[str, Field(max_length=200)]
 Line = Annotated[str, Field(max_length=300)]
 Paragraph = Annotated[str, Field(max_length=600)]
+def _without_booleans(value):
+    """True and False are not source numbers, but the validation below would read them as 1 and 0: they are taken out first."""
+    return [item for item in value if not isinstance(item, bool)] if isinstance(value, list) else value
+
+
 # At most as many numbers as contents can be linked to a section (12), so a part that draws on all of them is still valid.
-Sources = Annotated[list[int], Field(max_length=12)]
+Sources = Annotated[list[int], BeforeValidator(_without_booleans), Field(max_length=12)]
 
 
 class _Shape(BaseModel):
