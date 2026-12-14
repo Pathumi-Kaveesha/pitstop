@@ -700,7 +700,8 @@ const ComponentCard = ({
           width={`${PREVIEW_W}px`}
           height={`${PREVIEW_H}px`}
           referrerPolicy={contentType === FILETYPE.Youtube ? "strict-origin-when-cross-origin" : "no-referrer"}
-          sandbox="allow-same-origin allow-scripts allow-presentation allow-popups"
+          // Drive's own Pop-out opens a new tab; without the last word that tab inherits this sandbox and Google refuses to load it.
+          sandbox="allow-same-origin allow-scripts allow-presentation allow-popups allow-popups-to-escape-sandbox"
           style={{
             ...(isGoogleDrivePdf
               ? {
