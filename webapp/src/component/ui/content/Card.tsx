@@ -684,6 +684,15 @@ const ComponentCard = ({
       contentSubtype === CONTENT_SUBTYPE.Pdf &&
       embedUrl.includes("drive.google.com");
 
+    // Drive's Pop-out opens a new tab that inherits the sandbox, and Google refuses to load there; only Drive embeds may escape it.
+    let isDriveEmbed = false;
+    try {
+      isDriveEmbed = new URL(embedUrl).hostname === GOOGLE_DRIVE_DOMAIN;
+    } catch {
+      isDriveEmbed = false;
+    }
+    const sandbox = `allow-same-origin allow-scripts allow-presentation allow-popups${isDriveEmbed ? " allow-popups-to-escape-sandbox" : ""}`;
+
     return (
       <Box
         sx={{
@@ -700,7 +709,7 @@ const ComponentCard = ({
           width={`${PREVIEW_W}px`}
           height={`${PREVIEW_H}px`}
           referrerPolicy={contentType === FILETYPE.Youtube ? "strict-origin-when-cross-origin" : "no-referrer"}
-          sandbox="allow-same-origin allow-scripts allow-presentation allow-popups"
+          sandbox={sandbox}
           style={{
             ...(isGoogleDrivePdf
               ? {
