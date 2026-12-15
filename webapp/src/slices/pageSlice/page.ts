@@ -945,7 +945,8 @@ export const createNewContent = createAsyncThunk(
             typeof resp?.response?.data === "string" ? resp.response.data : resp?.response?.data?.message;
           dispatch(
             enqueueSnackbarMessage({
-              message: (IS_SMART_SEARCH_ENABLED && backendMessage) || "Something went wrong while creating a content :(",
+              // A "this content is already there" refusal is always shown, so the admin knows why nothing was added.
+              message: ((IS_SMART_SEARCH_ENABLED || resp?.response?.status === 409) && backendMessage) || "Something went wrong while creating a content :(",
               type: "error",
               anchorOrigin: {
                 vertical: "bottom",
