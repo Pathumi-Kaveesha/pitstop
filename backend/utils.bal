@@ -19,6 +19,7 @@ import pitstop.entity;
 import pitstop.types;
 
 import ballerina/cache;
+import ballerina/lang.regexp;
 import ballerina/log;
 import ballerina/url;
 import ballerina/time;
@@ -283,6 +284,11 @@ public isolated function validateHomeLayout(types:HomeLayout layout) returns str
     return validateHomeBanner(layout.banner);
 }
 
+// What a banner's words may not hold besides what hasControlCharacters and MEDIA_DIRECTION_TEXT already catch: the other control
+// characters (U+0080 to U+009F, such as the next-line mark), the line and paragraph separators, and the left-to-right, right-to-left
+// and Arabic letter marks, which the app also removes.
+final regexp:RegExp BANNER_HIDDEN_TEXT = re `[\u{80}-\u{9F}\u{2028}\u{2029}\u{200E}\u{200F}\u{61C}]`;
+
 # Checks the banner above the hero text of Home: its words, and that it opens exactly one thing, which is valid.
 #
 # + banner - The banner, if there is one
@@ -299,7 +305,7 @@ isolated function validateHomeBanner(types:HomeLayoutBanner? banner) returns str
     }
     // One line of plain words: no line break or other control character, and no character that flips the reading direction.
     foreach string? words in [banner.text, banner.tag, banner.linkLabel] {
-        if words is string && (hasControlCharacters(words) || MEDIA_DIRECTION_TEXT.find(words) !is ()) {
+        if words is string && (hasControlCharacters(words) || MEDIA_DIRECTION_TEXT.find(words) !is () || BANNER_HIDDEN_TEXT.find(words) !is ()) {
             return "The banner's words can't hold a line break or a hidden character.";
         }
     }
