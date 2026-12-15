@@ -195,3 +195,6 @@ const int MAX_INDEX_MARKS_PER_SYNC = 100;
 
 // How long a sync result is reused, so refreshing the status list never calls the search service every time
 const int INDEX_MARK_SYNC_INTERVAL_SECONDS = 30;
+
+// How long one status check of the background marker sync may take before it gives up
+const decimal STATUS_CHECK_TIMEOUT_SECONDS = 15;

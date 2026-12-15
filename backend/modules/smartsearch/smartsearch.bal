@@ -790,14 +790,15 @@ isolated function releaseBackfillReservation(int contentId) {
 #
 # + contentId - The content to check
 # + userJwt - The admin's login token, forwarded so the service can check it; nil for scheduled jobs
+# + quick - Give up after a short time instead of the usual long one, for a check nobody is waiting on that holds the shared lock
 # + return - False if the Smart Search service could not be reached
-isolated function reconcileIndexStatus(int contentId, string? userJwt = ()) returns boolean {
+isolated function reconcileIndexStatus(int contentId, string? userJwt = (), boolean quick = false) returns boolean {
     // Shares reindexRuns with reindexAfterLinkChange/retryIndexContent, so a status read from
     // before an edit can never be written after that edit's own clear-and-reindex has finished.
     lock {
         reindexRuns += 1;
 
-        http:Client|error serviceClient = getSearchClient();
+        http:Client|error serviceClient = quick ? getStatusClient() : getSearchClient();
         if serviceClient is error {
             return false;
         }
@@ -1310,7 +1311,7 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
             }
             // The list above can be out of date by now (an edit may have cleared this content since), so its status is read again
             // under the same lock as an edit's clear-and-reindex, and only that fresh answer marks it.
-            if !reconcileIndexStatus(contentId, userJwt) {
+            if !reconcileIndexStatus(contentId, userJwt, quick = true) {
                 break;
             }
             checked += 1;
