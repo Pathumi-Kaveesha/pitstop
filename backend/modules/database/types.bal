@@ -571,6 +571,47 @@ public type HomeQuickLinkRow record {|
     string pagePath;
 |};
 
+# The banner above the hero text of Home, as it is stored and read.
+public type HomeBannerRow record {|
+    # Whether it is switched on
+    @sql:Column {name: "is_visible"}
+    boolean isVisible;
+    # A short label
+    string? tag;
+    # The message
+    string text;
+    # Words on the link
+    @sql:Column {name: "link_label"}
+    string? linkLabel;
+    # page, material or external
+    @sql:Column {name: "link_kind"}
+    string linkKind;
+    # The page a page link opens, as it is now
+    @sql:Column {name: "page_path"}
+    string? pagePath;
+    # 1 when that page still exists
+    @sql:Column {name: "page_available"}
+    int? pageAvailable;
+    # The content a content link opens
+    @sql:Column {name: "material_content_id"}
+    int? materialContentId;
+    # Its title
+    @sql:Column {name: "material_title"}
+    string? materialTitle;
+    # Its link
+    @sql:Column {name: "material_link"}
+    string? materialLink;
+    # Its type
+    @sql:Column {name: "material_type"}
+    string? materialType;
+    # 1 when it can be opened by everyone
+    @sql:Column {name: "material_available"}
+    int? materialAvailable;
+    # The web address an external link opens
+    @sql:Column {name: "external_url"}
+    string? externalUrl;
+|};
+
 # One stored card of Today's briefing.
 public type HomeCardRow record {|
     # Identifies the card within the layout

@@ -280,6 +280,53 @@ public isolated function validateHomeLayout(types:HomeLayout layout) returns str
             }
         }
     }
+    return validateHomeBanner(layout.banner);
+}
+
+# Checks the banner above the hero text of Home: its words, and that it opens exactly one thing, which is valid.
+#
+# + banner - The banner, if there is one
+# + return - Why it can't be used, or nil
+isolated function validateHomeBanner(types:HomeLayoutBanner? banner) returns string? {
+    if banner is () {
+        return ();
+    }
+    if banner.text.trim() == "" || banner.text.length() > MAX_HOME_BANNER_TEXT_LENGTH {
+        return string `The banner needs a message of up to ${MAX_HOME_BANNER_TEXT_LENGTH} characters.`;
+    }
+    if !textFits(banner.tag, MAX_HOME_BANNER_TAG_LENGTH) || !textFits(banner.linkLabel, MAX_HOME_CARD_LINK_LABEL_LENGTH) {
+        return "The banner's label or link words are too long.";
+    }
+    // One line of plain words: no line break or other control character, and no character that flips the reading direction.
+    foreach string? words in [banner.text, banner.tag, banner.linkLabel] {
+        if words is string && (hasControlCharacters(words) || MEDIA_DIRECTION_TEXT.find(words) !is ()) {
+            return "The banner's words can't hold a line break or a hidden character.";
+        }
+    }
+    match banner.kind {
+        "page" => {
+            string? pagePath = banner.pagePath;
+            if pagePath is () || !isPagePath(pagePath) {
+                return "The banner needs a page to open.";
+            }
+        }
+        "material" => {
+            types:HomeLayoutMaterial? material = banner.material;
+            if material is () || material.link.length() > MAX_HOME_MATERIAL_LINK_LENGTH || !material.link.startsWith("https://")
+                    || material.title.length() > MAX_HOME_MATERIAL_TITLE_LENGTH || material.'type.length() > MAX_HOME_MATERIAL_TYPE_LENGTH {
+                return "The banner needs a content to open.";
+            }
+        }
+        "external" => {
+            string? url = banner.url;
+            if url is () || url.length() > MAX_HOME_BANNER_URL_LENGTH || !isKeepableAddress(url) {
+                return "The banner needs a web address that starts with https://.";
+            }
+        }
+        _ => {
+            return "The banner has an unknown kind of link.";
+        }
+    }
     return ();
 }
 

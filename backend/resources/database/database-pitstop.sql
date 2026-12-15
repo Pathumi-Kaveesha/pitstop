@@ -634,3 +634,23 @@ CREATE TABLE IF NOT EXISTS `generated_journey_summary` (
   CONSTRAINT `generated_journey_summary_section_fk` FOREIGN KEY (`section_id`) REFERENCES `generated_journey_section` (`section_id`) ON DELETE CASCADE,
   CONSTRAINT `generated_journey_summary_content_fk` FOREIGN KEY (`content_id`) REFERENCES `content` (`content_id`) ON DELETE CASCADE
 );
+
+-- The banner above the hero text of Home: one optional message that opens a page, a content or a web address in a new tab. Publishing replaces
+-- this row together with the other home_page tables.
+CREATE TABLE IF NOT EXISTS `home_page_banner` (
+  `id` tinyint NOT NULL DEFAULT 1 COMMENT 'Always 1: there is at most one banner',
+  `is_visible` tinyint(1) NOT NULL DEFAULT 1 COMMENT 'Whether it is switched on',
+  `tag` varchar(16) DEFAULT NULL COMMENT 'A short label before the message, such as NEW',
+  `text` varchar(160) NOT NULL COMMENT 'The message',
+  `link_label` varchar(40) DEFAULT NULL COMMENT 'Words on the link; a standard one when empty',
+  `link_kind` enum('page','material','external') NOT NULL COMMENT 'What the link opens: a page, a content or a web address',
+  `route_id` int DEFAULT NULL COMMENT 'The page a page link opens; it follows the page when moved or renamed',
+  `page_path` varchar(300) DEFAULT NULL COMMENT 'Last known path of that page, used only when it can no longer be found by its id',
+  `material_content_id` int DEFAULT NULL COMMENT 'The content a content link opens',
+  `material_title` varchar(300) DEFAULT NULL COMMENT 'That content title when it was chosen',
+  `material_link` varchar(300) DEFAULT NULL COMMENT 'That content link when it was chosen',
+  `material_type` varchar(30) DEFAULT NULL COMMENT 'That content type when it was chosen',
+  `external_url` varchar(500) DEFAULT NULL COMMENT 'The web address (https) an external link opens',
+  PRIMARY KEY (`id`),
+  CONSTRAINT `home_page_banner_single_row` CHECK (`id` = 1)
+);
