@@ -402,11 +402,11 @@ public isolated function recordUnindexableLink(int contentId, string contentType
 # + recordUnreachable - Save a failure when the request can't be sent, so a retry never leaves the item with no reason
 # + userJwt - The admin's login token, forwarded so the service can check it
 # + recordTemporaryRejection - Save a failure when the service turns it away for a reason that may pass (a 5xx)
-# + confirmWebPage - For a web page, check its outcome shortly after it is accepted, since the page is only downloaded
-# by the indexing job and a page that can't be read shows up in its status, not in the answer to this call
+# + confirmOutcome - Check the outcome shortly after it is accepted and record it, since indexing finishes after this call
+# returns (a web page is only downloaded by the job, and a file takes a while to read)
 public isolated function indexContentForSmartSearch(int contentId, string driveLink, string title,
         string? displayLink = (), string? requestedBy = (), boolean recordUnreachable = false,
-        string? userJwt = (), boolean recordTemporaryRejection = true, boolean confirmWebPage = false) {
+        string? userJwt = (), boolean recordTemporaryRejection = true, boolean confirmOutcome = false) {
     DriveLinkIngestRequest payload = {
         driveLink,
         title,
@@ -437,7 +437,7 @@ public isolated function indexContentForSmartSearch(int contentId, string driveL
 
     if response.statusCode >= 200 && response.statusCode < 300 {
         log:printInfo(string `Smart Search: indexed content ${contentId}`);
-        if confirmWebPage && isWebPageLink(driveLink) {
+        if confirmOutcome {
             // Reserved so the minute-by-minute check follows a slow job too, as it does for a retry
             _ = reserveForBackfill(contentId);
             _ = start confirmIndexOutcome(contentId, userJwt);
@@ -1268,6 +1268,60 @@ isolated function pageOfRows(database:ContentIndexStatus[] rows, int page, int c
     return {items, page: effectivePage, totalPages, totalCount, countIsApproximate: true, running: isBulkIndexRunning()};
 }
 
+// When the indexed markers were last synced, in Unix seconds - 0 before the first sync
+isolated int lastIndexMarkSync = 0;
+
+# Marks content as indexed when the search service already holds its pieces but Pitstop never recorded it (a save whose
+# outcome was never confirmed). Without this the status list under-reports what is indexed. Content with any saved failure
+# is left to the weekly live check, which also reads the service's own failure reason. Never fails the caller - on any
+# problem the list is shown as it is.
+#
+# + userJwt - The admin's login token, forwarded so the service can check it
+isolated function syncIndexedMarkers(string? userJwt = ()) {
+    lock {
+        int now = time:utcNow()[0];
+        if now - lastIndexMarkSync < INDEX_MARK_SYNC_INTERVAL_SECONDS {
+            return;
+        }
+        lastIndexMarkSync = now;
+    }
+    do {
+        http:Client serviceClient = check getSearchClient();
+        IndexedDocumentsResponse indexed = check serviceClient->get("/documents", userJwtHeaders(userJwt));
+        map<boolean> indexedIds = {};
+        foreach string documentId in indexed.documentIds {
+            indexedIds[documentId] = true;
+        }
+        int[] unmarked = check database:getUnmarkedContentIds();
+        map<boolean> hasFailure = {};
+        foreach database:SmartSearchIndexFailure failure in check database:getSmartSearchIndexFailures() {
+            hasFailure[failure.contentId.toString()] = true;
+        }
+        int marked = 0;
+        foreach int contentId in unmarked {
+            if marked >= MAX_INDEX_MARKS_PER_SYNC {
+                break;
+            }
+            string key = contentId.toString();
+            if !indexedIds.hasKey(key) || hasFailure.hasKey(key) {
+                continue;
+            }
+            // Same lock as an edit's clear-and-reindex, so a half-finished edit is never marked as done
+            lock {
+                reindexRuns += 1;
+                check database:setSmartSearchIndexedAt(contentId);
+            }
+            releaseBackfillReservation(contentId);
+            marked += 1;
+        }
+        if marked > 0 {
+            log:printInfo(string `Smart Search: marked ${marked} already-indexed content items as indexed`);
+        }
+    } on fail error e {
+        log:printWarn("Smart Search: could not sync indexed markers", e);
+    }
+}
+
 # Lists content with its indexing status, for the admin bulk-index status page.
 #
 # + contentType - Filter by content type, when set
@@ -1275,9 +1329,11 @@ isolated function pageOfRows(database:ContentIndexStatus[] rows, int page, int c
 # + statusFilter - Only include items in this status, when set
 # + page - Which page to return (1-based)
 # + count - How many items per page
+# + userJwt - The admin's login token, forwarded so the service can check it
 # + return - A page of results, or an error
 public isolated function getBackfillStatusList(string? contentType, string? contentSubtype,
-        BackfillStatus? statusFilter, int page, int count) returns BackfillStatusResult|error {
+        BackfillStatus? statusFilter, int page, int count, string? userJwt = ()) returns BackfillStatusResult|error {
+    syncIndexedMarkers(userJwt);
     BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count);
     // Only a missing page link is lost if this fails - the list itself is still right.
     map<string>|error routePaths = database:getContentRoutePaths(

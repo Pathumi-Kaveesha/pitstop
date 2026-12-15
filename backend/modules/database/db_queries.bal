@@ -1371,6 +1371,13 @@ isolated function getLiveContentIdsQuery() returns sql:ParameterizedQuery => `
     SELECT content_id FROM content WHERE is_deleted IS NULL OR is_deleted = false
 `;
 
+# Query for the id of every live content item that isn't marked as confirmed indexed.
+#
+# + return - SQL parameterized query
+isolated function getUnmarkedContentIdsQuery() returns sql:ParameterizedQuery => `
+    SELECT content_id FROM content WHERE (is_deleted IS NULL OR is_deleted = false) AND smart_search_indexed_at IS NULL
+`;
+
 # Query to get one content item's transcript link, for editing - admin only.
 #
 # + contentId - The content's id
@@ -3556,6 +3563,66 @@ isolated function insertHomeCardQuery(int sortOrder, types:HomeLayoutCard card) 
             (SELECT route_id FROM route WHERE route_path = ${card.pagePath} AND is_deleted = false LIMIT 1),
             ${card.scene}, ${card.showFrom}, ${card.showUntil},
             ${material?.contentId}, ${material?.title}, ${material?.link}, ${material?.'type}
+        )`;
+}
+
+# Query to get the banner above the hero text of Home, with what it opens read as it is now: a page by its id, a content by its id.
+#
+# + return - SQL parameterized query
+isolated function getHomeBannerQuery() returns sql:ParameterizedQuery {
+    return sql:queryConcat(`
+    SELECT
+        b.is_visible,
+        b.tag,
+        b.text,
+        b.link_label,
+        b.link_kind,
+        COALESCE(
+            (SELECT r.route_path FROM route r WHERE r.route_id = b.route_id AND r.is_deleted = false),
+            b.page_path
+        ) AS page_path,
+        CAST(EXISTS(SELECT 1 FROM route r2 WHERE r2.is_deleted = false AND (r2.route_id = b.route_id OR r2.route_path = b.page_path)
+            AND NOT `, pageOrAncestorHidden(`r2.route_id`), `) AS SIGNED) AS page_available,
+        b.material_content_id,
+        COALESCE(
+            NULLIF((SELECT ct.description FROM content ct WHERE ct.content_id = b.material_content_id AND COALESCE(ct.is_deleted, 0) = 0), ''),
+            b.material_title
+        ) AS material_title,
+        COALESCE(
+            (SELECT ct.content_link FROM content ct WHERE ct.content_id = b.material_content_id AND COALESCE(ct.is_deleted, 0) = 0
+                AND BINARY LEFT(ct.content_link, 8) = 'https://'),
+            b.material_link
+        ) AS material_link,
+        COALESCE(
+            (SELECT ct.content_type FROM content ct WHERE ct.content_id = b.material_content_id AND COALESCE(ct.is_deleted, 0) = 0),
+            b.material_type
+        ) AS material_type,
+        (SELECT CAST(CASE WHEN `, pageOrAncestorHidden(
+            `COALESCE(ct.route_id, (SELECT hs.route_id FROM section hs WHERE hs.section_id = ct.section_id))`), ` THEN 0 WHEN BINARY LEFT(ct.content_link, 8) <> 'https://' THEN 0 ELSE ct.is_visible END AS SIGNED)
+            FROM content ct WHERE ct.content_id = b.material_content_id AND COALESCE(ct.is_deleted, 0) = 0) AS material_available,
+        b.external_url
+    FROM
+        home_page_banner b
+`);
+}
+
+# Query to insert the banner above the hero text of Home. Only what its kind of link needs is kept.
+#
+# + banner - The banner
+# + return - SQL parameterized query
+isolated function insertHomeBannerQuery(types:HomeLayoutBanner banner) returns sql:ParameterizedQuery {
+    string? pagePath = banner.kind == "page" ? banner.pagePath : ();
+    types:HomeLayoutMaterial? material = banner.kind == "material" ? banner.material : ();
+    string? url = banner.kind == "external" ? banner.url : ();
+    return `
+        INSERT INTO home_page_banner (
+            id, is_visible, tag, text, link_label, link_kind, page_path, route_id,
+            material_content_id, material_title, material_link, material_type, external_url
+        )
+        VALUES (
+            1, ${banner.visible}, ${banner.tag}, ${banner.text.trim()}, ${banner.linkLabel}, ${banner.kind}, ${pagePath},
+            (SELECT route_id FROM route WHERE route_path = ${pagePath} AND is_deleted = false LIMIT 1),
+            ${material?.contentId}, ${material?.title}, ${material?.link}, ${material?.'type}, ${url}
         )`;
 }
 

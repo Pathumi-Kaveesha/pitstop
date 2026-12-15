@@ -443,7 +443,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             _ = start smartsearch:indexContentForSmartSearch(newContentId, indexLink, contentPayload.description,
                     smartsearch:displayLinkFor(contentPayload.contentType, contentPayload.contentSubtype,
                             contentPayload.contentLink), createdBy, false, smartsearch:userJwtOf(ctx),
-                    confirmWebPage = true);
+                    confirmOutcome = true);
             return http:CREATED;
         }
 
@@ -2307,7 +2307,7 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         smartsearch:BackfillStatusResult|error result =
-            smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count);
+            smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count, smartsearch:userJwtOf(ctx));
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{
@@ -3078,6 +3078,13 @@ service http:InterceptableService / on new http:Listener(9090) {
                 pagePaths.push(cardPath);
             }
         }
+        types:HomeLayoutBanner? banner = layout.banner;
+        if banner is types:HomeLayoutBanner && banner.kind == "page" {
+            string? bannerPath = banner.pagePath;
+            if bannerPath is string {
+                pagePaths.push(bannerPath);
+            }
+        }
         foreach string pagePath in pagePaths {
             boolean|error livePage = database:isLiveRoutePath(pagePath);
             if livePage is error {
@@ -3101,6 +3108,20 @@ service http:InterceptableService / on new http:Listener(9090) {
                 }
                 if !live {
                     return <http:BadRequest>{body: {message: "A material card points at a content that doesn't exist."}};
+                }
+            }
+        }
+        if banner is types:HomeLayoutBanner && banner.kind == "material" {
+            types:HomeLayoutMaterial? bannerMaterial = banner.material;
+            if bannerMaterial is types:HomeLayoutMaterial {
+                boolean|error live = database:isLiveContent(bannerMaterial.contentId);
+                if live is error {
+                    string customError = "Error while checking the banner's content";
+                    log:printError(customError, live);
+                    return <http:InternalServerError>{body: {message: customError}};
+                }
+                if !live {
+                    return <http:BadRequest>{body: {message: "The banner points at a content that doesn't exist."}};
                 }
             }
         }

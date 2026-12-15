@@ -157,6 +157,15 @@ public isolated function getLiveContentIds() returns int[]|error {
         select row.content_id;
 }
 
+# Get the id of every live content item that isn't marked as confirmed indexed.
+#
+# + return - The ids, or an error
+public isolated function getUnmarkedContentIds() returns int[]|error {
+    stream<record {|int content_id;|}, sql:Error?> resultStream = dbClient->query(getUnmarkedContentIdsQuery());
+    return from record {|int content_id;|} row in resultStream
+        select row.content_id;
+}
+
 # Verify the presence of content.
 #
 # + contentLink - Link to navigate to the content
@@ -1685,8 +1694,19 @@ public isolated function getHomeLayout() returns types:HomeLayoutResponse|error?
             stream<HomeCardRow, sql:Error?> cardStream = dbClient->query(getHomeCardsQuery());
             types:HomeLayoutCard[] cards = check from HomeCardRow row in cardStream
                 select homeCardFromRow(row);
+            HomeBannerRow|error bannerRow = dbClient->queryRow(getHomeBannerQuery());
+            types:HomeLayoutBanner? banner = ();
+            if bannerRow is HomeBannerRow {
+                banner = homeBannerFromRow(bannerRow);
+            } else if bannerRow !is sql:NoRowsError {
+                check bannerRow;
+            }
+            types:HomeLayout layout = {'version: 1, sections, quick: {extra}, today: cards};
+            if banner is types:HomeLayoutBanner {
+                layout.banner = banner;
+            }
             found = {
-                layout: {'version: 1, sections, quick: {extra}, today: cards},
+                layout,
                 publishedBy: published.publishedBy,
                 publishedAt: published.publishedAt
             };
@@ -1744,6 +1764,49 @@ isolated function homeCardFromRow(HomeCardRow row) returns types:HomeLayoutCard 
     return card;
 }
 
+# Turn the stored banner into the shape the app uses: a field with nothing in it is left out.
+#
+# + row - The stored banner
+# + return - The banner
+isolated function homeBannerFromRow(HomeBannerRow row) returns types:HomeLayoutBanner {
+    types:HomeLayoutBanner banner = {visible: row.isVisible, text: row.text, kind: row.linkKind};
+    string? tag = row.tag;
+    if tag is string {
+        banner.tag = tag;
+    }
+    string? linkLabel = row.linkLabel;
+    if linkLabel is string {
+        banner.linkLabel = linkLabel;
+    }
+    match row.linkKind {
+        "page" => {
+            string? pagePath = row.pagePath;
+            if pagePath is string {
+                banner.pagePath = pagePath;
+            }
+            banner.available = row.pageAvailable == 1;
+        }
+        "material" => {
+            int? contentId = row.materialContentId;
+            string? title = row.materialTitle;
+            string? link = row.materialLink;
+            if contentId is int && title is string && link is string {
+                banner.material = {contentId, title, link, 'type: row.materialType ?: "", available: row.materialAvailable == 1};
+                banner.available = row.materialAvailable == 1;
+            } else {
+                banner.available = false;
+            }
+        }
+        _ => {
+            string? url = row.externalUrl;
+            if url is string {
+                banner.url = url;
+            }
+        }
+    }
+    return banner;
+}
+
 # Publish the Home layout: every stored section, quick link and card is replaced by the new ones, together or not at all.
 #
 # + layout - The layout to publish
@@ -1772,6 +1835,13 @@ public isolated function saveHomeLayout(types:HomeLayout layout, string publishe
                     pagePaths.push(cardPath);
                 }
             }
+            types:HomeLayoutBanner? bannerToSave = layout.banner;
+            if bannerToSave is types:HomeLayoutBanner && bannerToSave.kind == "page" {
+                string? bannerPath = bannerToSave.pagePath;
+                if bannerPath is string {
+                    pagePaths.push(bannerPath);
+                }
+            }
             foreach string pagePath in pagePaths {
                 int matches = check dbClient->queryRow(liveRoutePathQuery(pagePath));
                 if matches == 0 {
@@ -1784,6 +1854,11 @@ public isolated function saveHomeLayout(types:HomeLayout layout, string publishe
             _ = check dbClient->execute(`DELETE FROM home_page_section`);
             _ = check dbClient->execute(`DELETE FROM home_page_quick_link`);
             _ = check dbClient->execute(`DELETE FROM home_page_card`);
+            _ = check dbClient->execute(`DELETE FROM home_page_banner`);
+            types:HomeLayoutBanner? bannerNow = layout.banner;
+            if bannerNow is types:HomeLayoutBanner {
+                _ = check dbClient->execute(insertHomeBannerQuery(bannerNow));
+            }
             foreach int i in 0 ..< layout.sections.length() {
                 _ = check dbClient->execute(insertHomeSectionQuery(i, layout.sections[i]));
             }
