@@ -3607,6 +3607,18 @@ isolated function getHomeBannerQuery() returns sql:ParameterizedQuery {
 `);
 }
 
+# The words without the spaces around them, or nothing when only spaces are left.
+#
+# + words - The words, if any
+# + return - The trimmed words, or nil
+isolated function trimmedOrNil(string? words) returns string? {
+    if words is () {
+        return ();
+    }
+    string trimmed = words.trim();
+    return trimmed == "" ? () : trimmed;
+}
+
 # Query to insert the banner above the hero text of Home. Only what its kind of link needs is kept.
 #
 # + banner - The banner
@@ -3615,13 +3627,15 @@ isolated function insertHomeBannerQuery(types:HomeLayoutBanner banner) returns s
     string? pagePath = banner.kind == "page" ? banner.pagePath : ();
     types:HomeLayoutMaterial? material = banner.kind == "material" ? banner.material : ();
     string? url = banner.kind == "external" ? banner.url : ();
+    string? tag = trimmedOrNil(banner.tag);
+    string? linkLabel = trimmedOrNil(banner.linkLabel);
     return `
         INSERT INTO home_page_banner (
             id, is_visible, tag, text, link_label, link_kind, page_path, route_id,
             material_content_id, material_title, material_link, material_type, external_url
         )
         VALUES (
-            1, ${banner.visible}, ${banner.tag}, ${banner.text.trim()}, ${banner.linkLabel}, ${banner.kind}, ${pagePath},
+            1, ${banner.visible}, ${tag}, ${banner.text.trim()}, ${linkLabel}, ${banner.kind}, ${pagePath},
             (SELECT route_id FROM route WHERE route_path = ${pagePath} AND is_deleted = false LIMIT 1),
             ${material?.contentId}, ${material?.title}, ${material?.link}, ${material?.'type}, ${url}
         )`;
