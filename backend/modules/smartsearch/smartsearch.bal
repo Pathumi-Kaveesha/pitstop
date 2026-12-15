@@ -1271,10 +1271,10 @@ isolated function pageOfRows(database:ContentIndexStatus[] rows, int page, int c
 // When the indexed markers were last synced, in Unix seconds - 0 before the first sync
 isolated int lastIndexMarkSync = 0;
 
-# Marks content as indexed when the search service already holds its pieces but Pitstop never recorded it (a save whose
-# outcome was never confirmed). Without this the status list under-reports what is indexed. Content with any saved failure
-# is left to the weekly live check, which also reads the service's own failure reason. Never fails the caller - on any
-# problem the list is shown as it is.
+# Confirms content as indexed when the search service already holds its pieces but Pitstop never recorded it (a save whose
+# outcome was never confirmed). Without this the status list under-reports what is indexed. Each one is confirmed by a fresh
+# status read, never from the list of ids alone. Content with any saved failure is left to the weekly live check, which also
+# reads the service's own failure reason. Never fails the caller - on any problem the list is shown as it is.
 #
 # + userJwt - The admin's login token, forwarded so the service can check it
 isolated function syncIndexedMarkers(string? userJwt = ()) {
@@ -1297,25 +1297,24 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
         foreach database:SmartSearchIndexFailure failure in check database:getSmartSearchIndexFailures() {
             hasFailure[failure.contentId.toString()] = true;
         }
-        int marked = 0;
+        int checked = 0;
         foreach int contentId in unmarked {
-            if marked >= MAX_INDEX_MARKS_PER_SYNC {
+            if checked >= MAX_INDEX_MARKS_PER_SYNC {
                 break;
             }
             string key = contentId.toString();
             if !indexedIds.hasKey(key) || hasFailure.hasKey(key) {
                 continue;
             }
-            // Same lock as an edit's clear-and-reindex, so a half-finished edit is never marked as done
-            lock {
-                reindexRuns += 1;
-                check database:setSmartSearchIndexedAt(contentId);
+            // The list above can be out of date by now (an edit may have cleared this content since), so its status is read again
+            // under the same lock as an edit's clear-and-reindex, and only that fresh answer marks it.
+            if !reconcileIndexStatus(contentId, userJwt) {
+                break;
             }
-            releaseBackfillReservation(contentId);
-            marked += 1;
+            checked += 1;
         }
-        if marked > 0 {
-            log:printInfo(string `Smart Search: marked ${marked} already-indexed content items as indexed`);
+        if checked > 0 {
+            log:printInfo(string `Smart Search: re-checked ${checked} content items the search service already holds`);
         }
     } on fail error e {
         log:printWarn("Smart Search: could not sync indexed markers", e);
