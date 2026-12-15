@@ -110,6 +110,15 @@ final http:Client? smartSearchComposeClient =
 final http:Client? smartSearchComposeSearchClient =
     smartSearchEnabled ? check initSmartSearchComposeClient(COMPOSE_SEARCH_TIMEOUT_SECONDS) : ();
 
+// Used for the status checks of the background marker sync: no retry and a short timeout, since each one holds the lock that edits and
+// retries share, and a stalled call must not keep them waiting.
+final http:Client? smartSearchStatusClient =
+    smartSearchEnabled ? check initSmartSearchComposeClient(STATUS_CHECK_TIMEOUT_SECONDS) : ();
+
+isolated function getStatusClient() returns http:Client|error {
+    return smartSearchStatusClient ?: error("Smart Search is off");
+}
+
 // Used for writing a journey section: no retry, and long enough for the service to read the contents and ask the model.
 final http:Client? smartSearchJourneyClient =
     smartSearchEnabled ? check initSmartSearchComposeClient(JOURNEY_TIMEOUT_SECONDS) : ();

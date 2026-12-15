@@ -189,3 +189,12 @@ const int MAX_JOURNEY_WRITES_IN_FLIGHT = 2;
 
 // The most of the Smart Search service's own explanation that is passed on when it can't write a section.
 const int MAX_JOURNEY_MESSAGE_LENGTH = 300;
+
+// The most items confirmed in one sync, each by its own call, so a first run over a large backlog stays short
+const int MAX_INDEX_MARKS_PER_SYNC = 100;
+
+// How long a sync result is reused, so refreshing the status list never calls the search service every time
+const int INDEX_MARK_SYNC_INTERVAL_SECONDS = 30;
+
+// How long one status check of the background marker sync may take before it gives up
+const decimal STATUS_CHECK_TIMEOUT_SECONDS = 15;

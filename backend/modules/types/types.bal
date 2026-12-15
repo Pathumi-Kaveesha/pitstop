@@ -887,6 +887,28 @@ public type HomeLayoutCard record {|
     string showUntil?;
 |};
 
+# The banner above the hero text of Home: a message with a link that opens in a new tab.
+public type HomeLayoutBanner record {|
+    # Whether it is shown
+    boolean visible;
+    # A short label before the message
+    string tag?;
+    # The message
+    string text;
+    # Words on the link; a standard one when missing
+    string linkLabel?;
+    # What the link opens: page, material (a content) or external (a web address)
+    string kind;
+    # The page a page link opens
+    string pagePath?;
+    # The content a content link opens
+    HomeLayoutMaterial material?;
+    # The web address an external link opens (https)
+    string url?;
+    # False when what it opens is gone or hidden, so Home leaves it out; only read, ignored when publishing
+    boolean available?;
+|};
+
 # Which navigation pages get a quick-link tile on Home, besides the two that are always there.
 public type HomeLayoutQuick record {|
     # Page paths, at most four
@@ -903,6 +925,8 @@ public type HomeLayout record {|
     HomeLayoutQuick quick;
     # Today's briefing, in order
     HomeLayoutCard[] today;
+    # The banner above the hero text, when there is one
+    HomeLayoutBanner banner?;
 |};
 
 # The published Home layout, with who published it and when.
