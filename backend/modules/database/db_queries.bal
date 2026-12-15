@@ -3581,7 +3581,8 @@ isolated function getHomeBannerQuery() returns sql:ParameterizedQuery {
             (SELECT r.route_path FROM route r WHERE r.route_id = b.route_id AND r.is_deleted = false),
             b.page_path
         ) AS page_path,
-        CAST(EXISTS(SELECT 1 FROM route r2 WHERE r2.is_deleted = false AND (r2.route_id = b.route_id OR r2.route_path = b.page_path)
+        CAST(EXISTS(SELECT 1 FROM route r2 WHERE r2.is_deleted = false
+            AND (CASE WHEN b.route_id IS NOT NULL THEN r2.route_id = b.route_id ELSE r2.route_path = b.page_path END)
             AND NOT `, pageOrAncestorHidden(`r2.route_id`), `) AS SIGNED) AS page_available,
         b.material_content_id,
         COALESCE(
