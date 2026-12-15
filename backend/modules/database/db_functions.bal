@@ -1699,7 +1699,8 @@ public isolated function getHomeLayout() returns types:HomeLayoutResponse|error?
             if bannerRow is HomeBannerRow {
                 banner = homeBannerFromRow(bannerRow);
             } else if bannerRow !is sql:NoRowsError {
-                check bannerRow;
+                // The banner is an extra: if it can't be read (such as before its table exists), Home still loads, without it.
+                log:printWarn("Home: could not read the banner, so Home is shown without one", bannerRow);
             }
             types:HomeLayout layout = {'version: 1, sections, quick: {extra}, today: cards};
             if banner is types:HomeLayoutBanner {
