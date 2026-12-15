@@ -1268,22 +1268,24 @@ isolated function pageOfRows(database:ContentIndexStatus[] rows, int page, int c
     return {items, page: effectivePage, totalPages, totalCount, countIsApproximate: true, running: isBulkIndexRunning()};
 }
 
-// When the indexed markers were last synced, in Unix seconds - 0 before the first sync
-isolated int lastIndexMarkSync = 0;
+// The indexed-marker sync on this copy of the backend: when it last started, in Unix seconds (0 before the first), and whether it
+// is running (1) or not (0), so a slow one is never joined by the next. One variable, since a lock may hold only one.
+isolated map<int> indexMarkSync = {last: 0, running: 0};
 
 # Confirms content as indexed when the search service already holds its pieces but Pitstop never recorded it (a save whose
 # outcome was never confirmed). Without this the status list under-reports what is indexed. Each one is confirmed by a fresh
 # status read, never from the list of ids alone. Content with any saved failure is left to the weekly live check, which also
-# reads the service's own failure reason. Never fails the caller - on any problem the list is shown as it is.
+# reads the service's own failure reason. Run with `start`, so nothing waits on it; on any problem it logs and stops.
 #
 # + userJwt - The admin's login token, forwarded so the service can check it
 isolated function syncIndexedMarkers(string? userJwt = ()) {
     lock {
         int now = time:utcNow()[0];
-        if now - lastIndexMarkSync < INDEX_MARK_SYNC_INTERVAL_SECONDS {
+        if indexMarkSync.get("running") == 1 || now - indexMarkSync.get("last") < INDEX_MARK_SYNC_INTERVAL_SECONDS {
             return;
         }
-        lastIndexMarkSync = now;
+        indexMarkSync["running"] = 1;
+        indexMarkSync["last"] = now;
     }
     do {
         http:Client serviceClient = check getSearchClient();
@@ -1319,6 +1321,9 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
     } on fail error e {
         log:printWarn("Smart Search: could not sync indexed markers", e);
     }
+    lock {
+        indexMarkSync["running"] = 0;
+    }
 }
 
 # Lists content with its indexing status, for the admin bulk-index status page.
@@ -1332,7 +1337,8 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
 # + return - A page of results, or an error
 public isolated function getBackfillStatusList(string? contentType, string? contentSubtype,
         BackfillStatus? statusFilter, int page, int count, string? userJwt = ()) returns BackfillStatusResult|error {
-    syncIndexedMarkers(userJwt);
+    // In the background: the list is read from the database and never waits on the search service. A newly confirmed item shows from the next load.
+    _ = start syncIndexedMarkers(userJwt);
     BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count);
     // Only a missing page link is lost if this fails - the list itself is still right.
     map<string>|error routePaths = database:getContentRoutePaths(
