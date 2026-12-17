@@ -2269,9 +2269,11 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + contentSubtype - Filter by content subtype, when set
     # + maxCount - Stop once this many have been submitted, when set - unlimited otherwise
     # + retryFailed - Retry the content currently marked failed, instead of indexing content never tried
+    # + visibility - Only content that is hidden (switched off or on a hidden page) or published, when set
     # + return - Whether a run actually started, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
     resource function post smart\-search/backfill\-index\-all(http:RequestContext ctx,
-            string? contentType = (), string? contentSubtype = (), int? maxCount = (), boolean retryFailed = false)
+            string? contentType = (), string? contentSubtype = (), int? maxCount = (), boolean retryFailed = false,
+            smartsearch:VisibilityFilter? visibility = ())
         returns smartsearch:BulkIndexStartResult|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
@@ -2282,7 +2284,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             return authError;
         }
 
-        return smartsearch:startBulkIndex(ctx, contentType, contentSubtype, maxCount, retryFailed);
+        return smartsearch:startBulkIndex(ctx, contentType, contentSubtype, maxCount, retryFailed, visibility);
     }
 
     # Lists content with its indexing status, for the admin bulk-index status page.

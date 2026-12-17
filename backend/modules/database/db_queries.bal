@@ -1411,9 +1411,10 @@ isolated function getIndexingInfoQuery(int contentId) returns sql:ParameterizedQ
 # + contentSubtype - Filter by content subtype, when set
 # + afterContentId - Only rows with a higher id than this - 0 to start from the beginning
 # + candidateLimit - How many rows to fetch, wider than what the caller will actually use
+# + visibility - Which visibility to narrow down to - see smartSearchVisibilityCondition
 # + return - SQL parameterized query
 isolated function getSmartSearchBackfillCandidatesQuery(string? contentType, string? contentSubtype,
-        int afterContentId, int candidateLimit) returns sql:ParameterizedQuery {
+        int afterContentId, int candidateLimit, string visibility = "") returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT
             content_id,
@@ -1423,7 +1424,7 @@ isolated function getSmartSearchBackfillCandidatesQuery(string? contentType, str
             content_link,
             transcript_link
         FROM
-            content
+            content c
         WHERE
             is_deleted = false
             AND content_id > ${afterContentId}
@@ -1436,7 +1437,8 @@ isolated function getSmartSearchBackfillCandidatesQuery(string? contentType, str
     if contentSubtype is string {
         query = sql:queryConcat(query, ` AND content_sub_type = ${contentSubtype}`);
     }
-    return sql:queryConcat(query, ` ORDER BY content_id LIMIT ${candidateLimit}`);
+    return sql:queryConcat(query, smartSearchVisibilityCondition(visibility),
+            ` ORDER BY content_id LIMIT ${candidateLimit}`);
 }
 
 # The extra WHERE condition for the visibility choice - "hidden" (content switched off, or on a hidden page), "published"

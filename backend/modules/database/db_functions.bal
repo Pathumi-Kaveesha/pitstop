@@ -350,11 +350,13 @@ public isolated function getIndexingInfo(int contentId) returns IndexingInfo?|er
 # + contentSubtype - Filter by content subtype, when set
 # + afterContentId - Only rows with a higher id than this - 0 to start from the beginning
 # + candidateLimit - How many rows to fetch
+# + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + return - Matching content, or an error
 public isolated function getSmartSearchBackfillCandidates(string? contentType, string? contentSubtype,
-        int afterContentId, int candidateLimit) returns IndexingInfo[]|error {
+        int afterContentId, int candidateLimit, string visibility = "") returns IndexingInfo[]|error {
     stream<IndexingInfo, sql:Error?> resultStream = dbClient->query(
-            getSmartSearchBackfillCandidatesQuery(contentType, contentSubtype, afterContentId, candidateLimit));
+            getSmartSearchBackfillCandidatesQuery(contentType, contentSubtype, afterContentId, candidateLimit,
+                visibility));
     return from IndexingInfo result in resultStream
         select result;
 }

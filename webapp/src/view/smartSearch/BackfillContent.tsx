@@ -201,6 +201,7 @@ export default function BackfillContent() {
             contentSubtype: contentSubtype || undefined,
             maxCount: indexLimit ? Number(indexLimit) : undefined,
             retryFailed: retryFailed || undefined,
+            visibility: visibility || undefined,
           },
         }
       );
@@ -346,7 +347,6 @@ export default function BackfillContent() {
             label="Visibility"
             value={visibility}
             onChange={(e) => setVisibility(e.target.value as "" | "hidden" | "published")}
-            disabled={previewMode}
             sx={{ minWidth: 160, flexShrink: 0 }}
             size="small"
           >
@@ -376,7 +376,6 @@ export default function BackfillContent() {
               const parsed = Number(e.target.value);
               setIndexLimit(e.target.value === "" || Number.isNaN(parsed) ? "" : String(Math.max(1, parsed)));
             }}
-            disabled={visibility !== ""}
             size="small"
             sx={{ width: 170, flexShrink: 0 }}
             slotProps={{ htmlInput: { min: 1 } }}
@@ -442,15 +441,14 @@ export default function BackfillContent() {
       {visibility !== "" && (
         <Alert severity="info" sx={{ mb: 3, borderRadius: 2 }}>
           Hidden means the content is switched off, or the page it is on (or a page above it) is hidden. Published means
-          neither. This filter only narrows the list: "Index everything" still indexes every item matching the type and
-          subtype filters, hidden or not.
+          neither. "Index everything" only acts on items with this visibility.
         </Alert>
       )}
 
       {statusFilter === "failed" && !previewMode && (
         <Alert severity="info" sx={{ mb: 3, borderRadius: 2 }}>
-          "Index everything" will retry every failed item matching the type and subtype filters. Anything that still
-          can't be indexed fails again with its reason.
+          "Index everything" will retry every failed item matching the type, subtype and visibility filters. Anything that
+          still can't be indexed fails again with its reason.
         </Alert>
       )}
 

@@ -156,8 +156,8 @@ public type UnindexedContentItem record {|
     boolean pageHidden = false;
 |};
 
-# Which content the admin status list shows by visibility: "hidden" is content that is switched off or sits on a hidden page,
-# "published" is content that is neither.
+# Which content the admin status list and an index run cover by visibility: "hidden" is content that is switched off or
+# sits on a hidden page, "published" is content that is neither.
 public type VisibilityFilter "hidden"|"published";
 
 # One content item's status, for the admin bulk-index status list.
@@ -209,12 +209,14 @@ public type BackfillStatusResult record {|
 # + maxCount - How many items the run may send in total, when limited
 # + submitted - How many items the run has sent so far
 # + retryFailed - True if the run retries failed content - those items already show as failed, so none are queued
+# + visibility - The visibility the run is limited to, when set
 type BulkRunScope record {|
     string? contentType;
     string? contentSubtype;
     int? maxCount;
     int submitted;
     boolean retryFailed;
+    VisibilityFilter? visibility;
 |};
 
 # Result of trying to start an "index everything" run.
