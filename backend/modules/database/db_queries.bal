@@ -1451,6 +1451,7 @@ isolated function smartSearchVisibilityCondition(string visibility) returns sql:
         return sql:queryConcat(` AND (COALESCE(c.is_visible, 1) = 0 OR `, contentOnHiddenPage(), `)`);
     }
     if visibility == "published" {
+        // NOT needs a definite true/false: pageOrAncestorHidden never gives NULL, so pageless content stays in.
         return sql:queryConcat(` AND NOT (COALESCE(c.is_visible, 1) = 0 OR `, contentOnHiddenPage(), `)`);
     }
     return ``;
