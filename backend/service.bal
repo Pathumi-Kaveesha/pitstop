@@ -2157,7 +2157,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + ctx - Request context
     # + return - The list, 403 Forbidden, or 500 Internal Server Error
     resource function get smart\-search/unindexed(http:RequestContext ctx)
-        returns database:SmartSearchIndexFailure[]|http:Forbidden|http:NotFound|http:InternalServerError {
+        returns smartsearch:UnindexedContentItem[]|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
             return http:NOT_FOUND;
@@ -2167,7 +2167,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             return authError;
         }
 
-        database:SmartSearchIndexFailure[]|error result = smartsearch:listUnindexedContent();
+        smartsearch:UnindexedContentItem[]|error result = smartsearch:listUnindexedContent();
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{

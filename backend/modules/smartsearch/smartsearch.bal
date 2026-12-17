@@ -1746,8 +1746,32 @@ isolated function reconcileUncheckedCandidates() returns boolean|error {
 # Returns the content that failed to index - reads the saved list, doesn't re-check it live.
 #
 # + return - The list, or an error
-public isolated function listUnindexedContent() returns database:SmartSearchIndexFailure[]|error {
-    return database:getSmartSearchIndexFailures();
+public isolated function listUnindexedContent() returns UnindexedContentItem[]|error {
+    database:SmartSearchIndexFailure[] failures = check database:getSmartSearchIndexFailures();
+    UnindexedContentItem[] items = from database:SmartSearchIndexFailure failure in failures
+        select {
+            contentId: failure.contentId,
+            description: failure.description,
+            contentLink: failure.contentLink,
+            routePath: failure.routePath,
+            errorMessage: failure.errorMessage,
+            updatedOn: failure.updatedOn
+        };
+    // Only the hidden marks are lost if this fails - the list itself is still right.
+    map<database:ContentHiddenState>|error hiddenStates = database:getContentHiddenStates(
+            from UnindexedContentItem item in items select item.contentId);
+    if hiddenStates is error {
+        log:printWarn("Smart Search: could not look up which unindexed content is hidden", hiddenStates);
+        return items;
+    }
+    foreach UnindexedContentItem item in items {
+        database:ContentHiddenState? state = hiddenStates[item.contentId.toString()];
+        if state is database:ContentHiddenState {
+            item.contentHidden = state.contentHidden;
+            item.pageHidden = state.pageHidden;
+        }
+    }
+    return items;
 }
 
 # Live-checks every known failure against the Smart Search service, so the saved list stays current.

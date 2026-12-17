@@ -335,34 +335,6 @@ public type ContentIndexStatus record {|
     string? failureReason;
 |};
 
-# One content that failed to index as the database gives it: the two hidden flags are 0 or 1.
-#
-# + contentId - Id of the content
-# + description - The content's title, for display
-# + contentLink - The content's link
-# + routePath - The Pitstop page this content is on
-# + errorMessage - Why indexing failed
-# + updatedOn - When this failure was last confirmed
-# + contentHidden - 1 when the content itself is switched off
-# + pageHidden - 1 when the page it is on, or a page above that, is hidden
-type SmartSearchIndexFailureRow record {|
-    @sql:Column {name: "content_id"}
-    int contentId;
-    string description;
-    @sql:Column {name: "content_link"}
-    string contentLink;
-    @sql:Column {name: "route_path"}
-    string routePath;
-    @sql:Column {name: "error_message"}
-    string errorMessage;
-    @sql:Column {name: "updated_on"}
-    string updatedOn;
-    @sql:Column {name: "content_hidden"}
-    int contentHidden;
-    @sql:Column {name: "page_hidden"}
-    int pageHidden;
-|};
-
 # Content that failed to index.
 #
 # + contentId - Id of the content
@@ -371,8 +343,6 @@ type SmartSearchIndexFailureRow record {|
 # + routePath - The Pitstop page this content is on
 # + errorMessage - Why indexing failed
 # + updatedOn - When this failure was last confirmed
-# + contentHidden - True when the content itself is switched off
-# + pageHidden - True when the page it is on, or a page above that, is hidden
 public type SmartSearchIndexFailure record {|
     @sql:Column {name: "content_id"}
     int contentId;
@@ -385,8 +355,6 @@ public type SmartSearchIndexFailure record {|
     string errorMessage;
     @sql:Column {name: "updated_on"}
     string updatedOn;
-    boolean contentHidden;
-    boolean pageHidden;
 |};
 
 # Section helper record.

@@ -1535,17 +1535,14 @@ isolated function getSmartSearchContentStatusCountQuery(string? contentType, str
 # Query to get content that failed to index.
 #
 # + return - SQL parameterized query
-isolated function getSmartSearchIndexFailuresQuery() returns sql:ParameterizedQuery {
-    return sql:queryConcat(`
+isolated function getSmartSearchIndexFailuresQuery() returns sql:ParameterizedQuery => `
     SELECT
         s.content_id,
         c.description,
         c.content_link,
         COALESCE(sec_route.route_path, direct_route.route_path, '') AS route_path,
         s.error_message,
-        s.updated_on,
-        CAST(COALESCE(c.is_visible, 1) = 0 AS SIGNED) AS content_hidden,
-        CAST(`, contentOnHiddenPage(), ` AS SIGNED) AS page_hidden
+        s.updated_on
     FROM
         smart_search_index_failure s
     JOIN
@@ -1560,8 +1557,7 @@ isolated function getSmartSearchIndexFailuresQuery() returns sql:ParameterizedQu
         c.is_deleted = false
     ORDER BY
         s.updated_on DESC
-`);
-}
+`;
 
 # Query for the Pitstop page each of the given content items is on.
 #

@@ -392,18 +392,9 @@ public isolated function getSmartSearchContentStatusCount(string? contentType, s
 #
 # + return - The list, or an error
 public isolated function getSmartSearchIndexFailures() returns SmartSearchIndexFailure[]|error {
-    stream<SmartSearchIndexFailureRow, sql:Error?> resultStream = dbClient->query(getSmartSearchIndexFailuresQuery());
-    return from SmartSearchIndexFailureRow result in resultStream
-        select {
-            contentId: result.contentId,
-            description: result.description,
-            contentLink: result.contentLink,
-            routePath: result.routePath,
-            errorMessage: result.errorMessage,
-            updatedOn: result.updatedOn,
-            contentHidden: result.contentHidden == 1,
-            pageHidden: result.pageHidden == 1
-        };
+    stream<SmartSearchIndexFailure, sql:Error?> resultStream = dbClient->query(getSmartSearchIndexFailuresQuery());
+    return from SmartSearchIndexFailure result in resultStream
+        select result;
 }
 
 # Get the Pitstop page each of the given content items is on.

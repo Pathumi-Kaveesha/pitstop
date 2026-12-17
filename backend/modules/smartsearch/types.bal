@@ -135,6 +135,27 @@ public type BackfillCandidatesResult record {|
 # Where one content item stands in an admin bulk-index run.
 public type BackfillStatus "not_started"|"queued"|"in_progress"|"indexed"|"failed";
 
+# One content that failed to index, with whether sellers can see it, for the admin list.
+#
+# + contentId - Id of the content
+# + description - The content's title, for display
+# + contentLink - The content's link
+# + routePath - The Pitstop page this content is on
+# + errorMessage - Why indexing failed
+# + updatedOn - When this failure was last confirmed
+# + contentHidden - True when the content itself is switched off
+# + pageHidden - True when the page it is on, or a page above that, is hidden
+public type UnindexedContentItem record {|
+    int contentId;
+    string description;
+    string contentLink;
+    string routePath;
+    string errorMessage;
+    string updatedOn;
+    boolean contentHidden = false;
+    boolean pageHidden = false;
+|};
+
 # Which content the admin status list shows by visibility: "hidden" is content that is switched off or sits on a hidden page,
 # "published" is content that is neither.
 public type VisibilityFilter "hidden"|"published";
