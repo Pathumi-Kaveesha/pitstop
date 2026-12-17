@@ -1392,7 +1392,24 @@ public isolated function getBackfillStatusList(string? contentType, string? cont
             item.pageHidden = state.pageHidden;
         }
     }
+    if visibilityFilter is VisibilityFilter {
+        // A page hidden or shown since the rows were chosen: leave out what no longer matches, so a mark never contradicts the filter.
+        result.items = keepItemsMatchingVisibility(result.items, hiddenStates, visibilityFilter);
+    }
     return result;
+}
+
+# Keeps only the items whose current hidden state still matches the visibility choice.
+#
+# + items - The listed items
+# + states - Each item's current hidden state, keyed by content id
+# + visibilityFilter - The choice
+# + return - The items that still match
+isolated function keepItemsMatchingVisibility(BackfillStatusItem[] items, map<database:ContentHiddenState> states,
+        VisibilityFilter visibilityFilter) returns BackfillStatusItem[] {
+    return from BackfillStatusItem item in items
+        where matchesVisibility(states[item.contentId.toString()], visibilityFilter)
+        select item;
 }
 
 # One page of the status list, without the page links of its items.
