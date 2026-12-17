@@ -416,24 +416,28 @@ public isolated function getContentRoutePaths(int[] contentIds) returns map<stri
     return routePaths;
 }
 
-# Get whether each of the given content items is hidden, and whether its page is hidden.
+# Get whether each of the given content items is hidden, and whether its page is hidden. A long list is asked about
+# in chunks, so it never reaches the database's cap on bound values.
 #
 # + contentIds - The content ids to look up
 # + return - Each content id's state, as a map keyed by the id, or an error
 public isolated function getContentHiddenStates(int[] contentIds) returns map<ContentHiddenState>|error {
     map<ContentHiddenState> states = {};
-    if contentIds.length() == 0 {
-        return states;
-    }
-    stream<ContentHiddenRow, sql:Error?> resultStream = dbClient->query(getContentHiddenStatesQuery(contentIds));
-    check from ContentHiddenRow result in resultStream
-        do {
-            states[result.contentId.toString()] = {
-                contentId: result.contentId,
-                contentHidden: result.contentHidden == 1,
-                pageHidden: result.pageHidden == 1
+    int chunkStart = 0;
+    while chunkStart < contentIds.length() {
+        int chunkEnd = int:min(chunkStart + HIDDEN_LOOKUP_CHUNK_SIZE, contentIds.length());
+        stream<ContentHiddenRow, sql:Error?> resultStream = dbClient->query(
+                getContentHiddenStatesQuery(contentIds.slice(chunkStart, chunkEnd)));
+        check from ContentHiddenRow result in resultStream
+            do {
+                states[result.contentId.toString()] = {
+                    contentId: result.contentId,
+                    contentHidden: result.contentHidden == 1,
+                    pageHidden: result.pageHidden == 1
+                };
             };
-        };
+        chunkStart = chunkEnd;
+    }
     return states;
 }
 
