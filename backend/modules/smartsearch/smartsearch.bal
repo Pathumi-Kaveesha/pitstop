@@ -1400,7 +1400,9 @@ public isolated function getBackfillStatusList(string? contentType, string? cont
         }
     }
     if visibilityFilter is VisibilityFilter {
-        // A page hidden or shown since the rows were chosen: leave out what no longer matches, so a mark never contradicts the filter.
+        // A page hidden or shown since the rows were chosen: leave out what no longer matches, so a mark never
+        // contradicts the filter. The totals were counted earlier, so they can be off by the rows left out until the
+        // next refresh.
         result.items = keepItemsMatchingVisibility(result.items, hiddenStates, visibilityFilter);
     }
     return result;
