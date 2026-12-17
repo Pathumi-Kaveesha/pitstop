@@ -23,6 +23,9 @@ const DEFAULT_TRENDING_CONTENTS_OFFSET = 0;
 
 const VERIFY_AFTER_DAYS = 30;
 
+// Most content ids asked about in one hidden-state query, so a long list never reaches the database's cap on bound values
+const int HIDDEN_LOOKUP_CHUNK_SIZE = 1000;
+
 const int MAX_INDEX_ERROR_LENGTH = 500;
 const string INDEX_ERROR_TOO_LONG = "Indexing failed. Please check the file and try again.";
 

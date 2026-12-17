@@ -2157,7 +2157,7 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + ctx - Request context
     # + return - The list, 403 Forbidden, or 500 Internal Server Error
     resource function get smart\-search/unindexed(http:RequestContext ctx)
-        returns database:SmartSearchIndexFailure[]|http:Forbidden|http:NotFound|http:InternalServerError {
+        returns smartsearch:UnindexedContentItem[]|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
             return http:NOT_FOUND;
@@ -2167,7 +2167,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             return authError;
         }
 
-        database:SmartSearchIndexFailure[]|error result = smartsearch:listUnindexedContent();
+        smartsearch:UnindexedContentItem[]|error result = smartsearch:listUnindexedContent();
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{
@@ -2269,9 +2269,11 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + contentSubtype - Filter by content subtype, when set
     # + maxCount - Stop once this many have been submitted, when set - unlimited otherwise
     # + retryFailed - Retry the content currently marked failed, instead of indexing content never tried
+    # + visibility - Only content that is hidden (switched off or on a hidden page) or published, when set
     # + return - Whether a run actually started, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
     resource function post smart\-search/backfill\-index\-all(http:RequestContext ctx,
-            string? contentType = (), string? contentSubtype = (), int? maxCount = (), boolean retryFailed = false)
+            string? contentType = (), string? contentSubtype = (), int? maxCount = (), boolean retryFailed = false,
+            smartsearch:VisibilityFilter? visibility = ())
         returns smartsearch:BulkIndexStartResult|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
@@ -2282,7 +2284,7 @@ service http:InterceptableService / on new http:Listener(9090) {
             return authError;
         }
 
-        return smartsearch:startBulkIndex(ctx, contentType, contentSubtype, maxCount, retryFailed);
+        return smartsearch:startBulkIndex(ctx, contentType, contentSubtype, maxCount, retryFailed, visibility);
     }
 
     # Lists content with its indexing status, for the admin bulk-index status page.
@@ -2291,11 +2293,13 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + contentType - Filter by content type, when set
     # + contentSubtype - Filter by content subtype, when set
     # + status - Only include items in this status, when set
+    # + visibility - Only include content that is hidden (switched off or on a hidden page) or published, when set
     # + page - Which page to return (1-based)
     # + count - How many items per page, capped at 100
     # + return - A page of results, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
     resource function get smart\-search/backfill\-status(http:RequestContext ctx, string? contentType = (),
-            string? contentSubtype = (), smartsearch:BackfillStatus? status = (), int page = 1, int count = 20)
+            string? contentSubtype = (), smartsearch:BackfillStatus? status = (),
+            smartsearch:VisibilityFilter? visibility = (), int page = 1, int count = 20)
         returns smartsearch:BackfillStatusResult|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
@@ -2307,7 +2311,8 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         smartsearch:BackfillStatusResult|error result =
-            smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count, smartsearch:userJwtOf(ctx));
+            smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count,
+                    smartsearch:userJwtOf(ctx), visibility);
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{

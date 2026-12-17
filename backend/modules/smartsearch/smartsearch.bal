@@ -882,9 +882,10 @@ isolated function isPendingSmartSearchIndex(int contentId, string? userJwt = ())
 # + contentSubtype - Filter by content subtype, when set
 # + count - How many pending items to return
 # + userJwt - The admin's login token, forwarded so the service can check it; nil for a background run
+# + visibility - Only content with this visibility, when set
 # + return - Up to `count` pending content items plus whether the scan was incomplete, or an error
 public isolated function findBackfillCandidates(string? contentType, string? contentSubtype, int count,
-        string? userJwt = ()) returns BackfillCandidatesResult|error {
+        string? userJwt = (), VisibilityFilter? visibility = ()) returns BackfillCandidatesResult|error {
     int effectiveCount = count;
     if effectiveCount < 1 {
         effectiveCount = 1;
@@ -902,7 +903,8 @@ public isolated function findBackfillCandidates(string? contentType, string? con
     // Pages forward instead of stopping at the first window, or a long already-indexed run could hide real candidates.
     foreach int _ in 0 ..< MAX_BACKFILL_SCAN_PAGES {
         database:IndexingInfo[] candidates =
-            check database:getSmartSearchBackfillCandidates(contentType, contentSubtype, afterContentId, pageSize);
+            check database:getSmartSearchBackfillCandidates(contentType, contentSubtype, afterContentId, pageSize,
+                visibility ?: "");
         if candidates.length() == 0 {
             exhausted = true;
             break;
@@ -1030,14 +1032,15 @@ public isolated function isBulkIndexRunning() returns boolean {
 # + contentSubtype - Filter by content subtype, when set
 # + maxCount - Stop once this many have been submitted, when set - unlimited otherwise
 # + retryFailed - Whether the run retries failed content, instead of indexing content never tried
+# + visibility - Only content with this visibility, when set
 # + return - False if one was already running - nothing changed
 isolated function tryStartBulkIndexRun(string? contentType, string? contentSubtype, int? maxCount,
-        boolean retryFailed) returns boolean {
+        boolean retryFailed, VisibilityFilter? visibility = ()) returns boolean {
     lock {
         if activeBulkRun is BulkRunScope {
             return false;
         }
-        activeBulkRun = {contentType, contentSubtype, maxCount, submitted: 0, retryFailed};
+        activeBulkRun = {contentType, contentSubtype, maxCount, submitted: 0, retryFailed, visibility};
         return true;
     }
 }
@@ -1095,9 +1098,10 @@ isolated function belongsToBulkRun(BulkRunScope scope, string contentType, strin
 #
 # + row - The content's raw status from the database
 # + limitedQueuedIds - The items an index run with a limit will send next - leave out when the run has no limit
+# + inRunVisibility - Whether the content has the visibility the active run is limited to (true when it has no limit)
 # + return - Its current backfill status
-isolated function classifyBackfillStatus(database:ContentIndexStatus row, int[]? limitedQueuedIds = ())
-        returns BackfillStatus {
+isolated function classifyBackfillStatus(database:ContentIndexStatus row, int[]? limitedQueuedIds = (),
+        boolean inRunVisibility = true) returns BackfillStatus {
     if row.indexedFlag is string {
         return "indexed";
     }
@@ -1108,7 +1112,7 @@ isolated function classifyBackfillStatus(database:ContentIndexStatus row, int[]?
         return "in_progress";
     }
     BulkRunScope? scope = currentBulkRunScope();
-    if scope is BulkRunScope && belongsToBulkRun(scope, row.contentType, row.contentSubtype) {
+    if scope is BulkRunScope && inRunVisibility && belongsToBulkRun(scope, row.contentType, row.contentSubtype) {
         // A run with a limit only queues the next few - the ones it will send before it reaches the limit.
         // Without a list of those (no limit, or too many to look up), everything matching the run is queued.
         if limitedQueuedIds is () || limitedQueuedIds.indexOf(row.contentId) is int {
@@ -1157,11 +1161,13 @@ isolated function waitForIndexingRoom() returns int {
 #
 # + contentType - Filter by content type, when set
 # + contentSubtype - Filter by content subtype, when set
+# + visibility - Only content with this visibility, when set
 # + return - False only when the check shows nothing is left
-isolated function hasUnsentPendingContent(string? contentType, string? contentSubtype) returns boolean {
+isolated function hasUnsentPendingContent(string? contentType, string? contentSubtype,
+        VisibilityFilter? visibility = ()) returns boolean {
     // The in-flight items sit in the same list, so look at one more row than there are of them.
     database:ContentIndexStatus[]|error rows = database:getSmartSearchContentStatus(contentType, contentSubtype,
-            "pending", 0, backfillReservationContentIds().length() + 1);
+            "pending", 0, backfillReservationContentIds().length() + 1, visibility ?: "");
     if rows is error {
         return true;
     }
@@ -1180,9 +1186,10 @@ isolated function hasUnsentPendingContent(string? contentType, string? contentSu
 # + contentSubtype - Filter by content subtype, when set
 # + page - Which page to return (1-based)
 # + count - How many items per page
+# + visibilityFilter - Only include content with this visibility, when set
 # + return - A page of results, or an error
-isolated function getInProgressStatusPage(string? contentType, string? contentSubtype, int page, int count)
-        returns BackfillStatusResult|error {
+isolated function getInProgressStatusPage(string? contentType, string? contentSubtype, int page, int count,
+        VisibilityFilter? visibilityFilter = ()) returns BackfillStatusResult|error {
     BackfillStatusItem[] matching = [];
     foreach int contentId in backfillReservationContentIds() {
         database:IndexingInfo?|error info = database:getIndexingInfo(contentId);
@@ -1204,6 +1211,14 @@ isolated function getInProgressStatusPage(string? contentType, string? contentSu
         });
     }
 
+    if visibilityFilter is VisibilityFilter {
+        map<database:ContentHiddenState> states = check database:getContentHiddenStates(
+                from BackfillStatusItem item in matching select item.contentId);
+        matching = from BackfillStatusItem item in matching
+            where matchesVisibility(states[item.contentId.toString()], visibilityFilter)
+            select item;
+    }
+
     int totalCount = matching.length();
     int totalPages = totalCount == 0 ? 1 : ((totalCount - 1) / count) + 1;
     int effectivePage = page > totalPages ? totalPages : page;
@@ -1221,6 +1236,21 @@ isolated function getInProgressStatusPage(string? contentType, string? contentSu
     };
 }
 
+# Whether a content passes the visibility choice. Hidden means switched off or on a hidden page; published means neither.
+# Content that can no longer be found (removed meanwhile) passes neither.
+#
+# + state - The content's hidden state, () when it was not found
+# + visibilityFilter - The choice
+# + return - True when it belongs in the list
+isolated function matchesVisibility(database:ContentHiddenState? state, VisibilityFilter visibilityFilter)
+        returns boolean {
+    if state is () {
+        return false;
+    }
+    boolean hidden = state.contentHidden || state.pageHidden;
+    return visibilityFilter == "hidden" ? hidden : !hidden;
+}
+
 # The items a run with a limit will send next, in the order it sends them: the first not-yet-sent ones matching the run.
 #
 # + scope - The active run
@@ -1232,7 +1262,8 @@ isolated function limitedQueuedRows(BulkRunScope scope) returns database:Content
     }
     // The sent-but-unfinished items sit in the same list, so ask for that many extra and skip them.
     database:ContentIndexStatus[] rows = check database:getSmartSearchContentStatus(scope.contentType,
-            scope.contentSubtype, "pending", 0, remaining + backfillReservationContentIds().length());
+            scope.contentSubtype, "pending", 0, remaining + backfillReservationContentIds().length(),
+            scope.visibility ?: "");
     database:ContentIndexStatus[] queued = [];
     foreach database:ContentIndexStatus row in rows {
         if queued.length() < remaining && !isReservedForBackfill(row.contentId) {
@@ -1335,12 +1366,15 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
 # + page - Which page to return (1-based)
 # + count - How many items per page
 # + userJwt - The admin's login token, forwarded so the service can check it
+# + visibilityFilter - Only include content with this visibility, when set
 # + return - A page of results, or an error
 public isolated function getBackfillStatusList(string? contentType, string? contentSubtype,
-        BackfillStatus? statusFilter, int page, int count, string? userJwt = ()) returns BackfillStatusResult|error {
+        BackfillStatus? statusFilter, int page, int count, string? userJwt = (),
+        VisibilityFilter? visibilityFilter = ()) returns BackfillStatusResult|error {
     // In the background: the list is read from the database and never waits on the search service. A newly confirmed item shows from the next load.
     _ = start syncIndexedMarkers(userJwt);
-    BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count);
+    BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count,
+            visibilityFilter);
     // Only a missing page link is lost if this fails - the list itself is still right.
     map<string>|error routePaths = database:getContentRoutePaths(
             from BackfillStatusItem item in result.items select item.contentId);
@@ -1351,7 +1385,40 @@ public isolated function getBackfillStatusList(string? contentType, string? cont
     foreach BackfillStatusItem item in result.items {
         item.routePath = routePaths[item.contentId.toString()] ?: "";
     }
+    // Only the hidden marks are lost if this fails - the list itself is still right.
+    map<database:ContentHiddenState>|error hiddenStates = database:getContentHiddenStates(
+            from BackfillStatusItem item in result.items select item.contentId);
+    if hiddenStates is error {
+        log:printWarn("Smart Search: could not look up which listed content is hidden", hiddenStates);
+        return result;
+    }
+    foreach BackfillStatusItem item in result.items {
+        database:ContentHiddenState? state = hiddenStates[item.contentId.toString()];
+        if state is database:ContentHiddenState {
+            item.contentHidden = state.contentHidden;
+            item.pageHidden = state.pageHidden;
+        }
+    }
+    if visibilityFilter is VisibilityFilter {
+        // A page hidden or shown since the rows were chosen: leave out what no longer matches, so a mark never
+        // contradicts the filter. The totals were counted earlier, so they can be off by the rows left out until the
+        // next refresh.
+        result.items = keepItemsMatchingVisibility(result.items, hiddenStates, visibilityFilter);
+    }
     return result;
+}
+
+# Keeps only the items whose current hidden state still matches the visibility choice.
+#
+# + items - The listed items
+# + states - Each item's current hidden state, keyed by content id
+# + visibilityFilter - The choice
+# + return - The items that still match
+isolated function keepItemsMatchingVisibility(BackfillStatusItem[] items, map<database:ContentHiddenState> states,
+        VisibilityFilter visibilityFilter) returns BackfillStatusItem[] {
+    return from BackfillStatusItem item in items
+        where matchesVisibility(states[item.contentId.toString()], visibilityFilter)
+        select item;
 }
 
 # One page of the status list, without the page links of its items.
@@ -1361,9 +1428,11 @@ public isolated function getBackfillStatusList(string? contentType, string? cont
 # + statusFilter - Only include items in this status, when set
 # + page - Which page to return (1-based)
 # + count - How many items per page
+# + visibilityFilter - Only include content with this visibility, when set
 # + return - A page of results, or an error
 isolated function getBackfillStatusPage(string? contentType, string? contentSubtype,
-        BackfillStatus? statusFilter, int page, int count) returns BackfillStatusResult|error {
+        BackfillStatus? statusFilter, int page, int count, VisibilityFilter? visibilityFilter = ())
+        returns BackfillStatusResult|error {
     int effectiveCount = count;
     if effectiveCount < 1 {
         effectiveCount = 1;
@@ -1374,7 +1443,7 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
 
     // "in progress" only exists live, in memory - the database has no notion of it at all.
     if statusFilter == "in_progress" {
-        return getInProgressStatusPage(contentType, contentSubtype, requestedPage, effectiveCount);
+        return getInProgressStatusPage(contentType, contentSubtype, requestedPage, effectiveCount, visibilityFilter);
     }
 
     // A run with a limit only queues the next few, so those are looked up first and used for both the queued
@@ -1396,10 +1465,17 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
         limitedQueuedIds = ids;
     }
     if statusFilter == "queued" && limitedQueued is database:ContentIndexStatus[] {
+        map<database:ContentHiddenState> queuedStates = {};
+        if visibilityFilter is VisibilityFilter {
+            queuedStates = check database:getContentHiddenStates(
+                    from database:ContentIndexStatus queuedRow in limitedQueued select queuedRow.contentId);
+        }
         database:ContentIndexStatus[] shown = [];
         foreach database:ContentIndexStatus queuedRow in limitedQueued {
+            boolean passesVisibility = visibilityFilter is ()
+                || matchesVisibility(queuedStates[queuedRow.contentId.toString()], visibilityFilter);
             if (contentType is () || queuedRow.contentType == contentType)
-                    && (contentSubtype is () || queuedRow.contentSubtype == contentSubtype) {
+                    && (contentSubtype is () || queuedRow.contentSubtype == contentSubtype) && passesVisibility {
                 shown.push(queuedRow);
             }
         }
@@ -1409,14 +1485,19 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
     // Queued only exists while an index run is active, and only for what that run covers.
     string? listContentType = contentType;
     string? listContentSubtype = contentSubtype;
+    VisibilityFilter? listVisibility = visibilityFilter;
     if statusFilter == "queued" {
         if scope is () || (contentType is string && scope.contentType is string && contentType != scope.contentType)
-                || (contentSubtype is string && scope.contentSubtype is string && contentSubtype != scope.contentSubtype) {
+                || (contentSubtype is string && scope.contentSubtype is string
+                    && contentSubtype != scope.contentSubtype)
+                || (visibilityFilter is VisibilityFilter && scope.visibility is VisibilityFilter
+                    && visibilityFilter != scope.visibility) {
             return {items: [], page: 1, totalPages: 1, totalCount: 0, countIsApproximate: false,
                 running: isBulkIndexRunning()};
         }
         listContentType = contentType ?: scope.contentType;
         listContentSubtype = contentSubtype ?: scope.contentSubtype;
+        listVisibility = visibilityFilter ?: scope.visibility;
     }
 
     // "not started" is approximate - it shares its DB bucket with "in progress", which SQL can't tell apart.
@@ -1424,16 +1505,27 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
         : statusFilter == "failed" ? "failed"
         : (statusFilter == "not_started" || statusFilter == "queued") ? "pending"
         : "all";
-    int totalCount = check database:getSmartSearchContentStatusCount(listContentType, listContentSubtype, bucket);
+    string visibility = listVisibility ?: "";
+    int totalCount = check database:getSmartSearchContentStatusCount(listContentType, listContentSubtype, bucket,
+            visibility);
     int totalPages = totalCount == 0 ? 1 : ((totalCount - 1) / effectiveCount) + 1;
     int effectivePage = requestedPage > totalPages ? totalPages : requestedPage;
     int offsetRows = (effectivePage - 1) * effectiveCount;
 
     database:ContentIndexStatus[] rows = check database:getSmartSearchContentStatus(listContentType,
-            listContentSubtype, bucket, offsetRows, effectiveCount);
+            listContentSubtype, bucket, offsetRows, effectiveCount, visibility);
+    // A run limited to one visibility only queues content that has it, so each row's visibility is needed to label it.
+    VisibilityFilter? runVisibility = scope is BulkRunScope ? scope.visibility : ();
+    map<database:ContentHiddenState> runStates = {};
+    if runVisibility is VisibilityFilter {
+        runStates = check database:getContentHiddenStates(
+                from database:ContentIndexStatus row in rows select row.contentId);
+    }
     BackfillStatusItem[] items = [];
     foreach database:ContentIndexStatus row in rows {
-        BackfillStatus status = classifyBackfillStatus(row, limitedQueuedIds);
+        boolean inRunVisibility = runVisibility is ()
+            || matchesVisibility(runStates[row.contentId.toString()], runVisibility);
+        BackfillStatus status = classifyBackfillStatus(row, limitedQueuedIds, inRunVisibility);
         // The "pending" bucket mixes in whatever's reserved - filter those back out here.
         if (statusFilter == "not_started" || statusFilter == "queued") && status != statusFilter {
             continue;
@@ -1468,12 +1560,13 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
 # + maxCount - Stop once this many have been submitted, when set - unlimited otherwise
 # + requestedBy - Email of the admin who started this run
 # + retryFailed - Retry the content currently marked failed, instead of indexing content never tried
+# + visibility - Only content with this visibility, when set
 isolated function runBulkIndexInBackground(string? contentType, string? contentSubtype, int? maxCount,
-        string? requestedBy, boolean retryFailed) {
+        string? requestedBy, boolean retryFailed, VisibilityFilter? visibility = ()) {
     log:printInfo(string `Smart Search: bulk ${retryFailed ? "retry" : "index"} run started by ${requestedBy ?: "unknown"}`);
     error? result = retryFailed
-        ? trap runBulkRetryFailedLoop(contentType, contentSubtype, maxCount, requestedBy)
-        : trap runBulkIndexLoop(contentType, contentSubtype, maxCount, requestedBy);
+        ? trap runBulkRetryFailedLoop(contentType, contentSubtype, maxCount, requestedBy, visibility)
+        : trap runBulkIndexLoop(contentType, contentSubtype, maxCount, requestedBy, visibility);
     if result is error {
         log:printError("Smart Search: bulk index run failed unexpectedly", result);
     }
@@ -1488,8 +1581,9 @@ isolated function runBulkIndexInBackground(string? contentType, string? contentS
 # + contentSubtype - Filter by content subtype, when set
 # + maxCount - Stop once this many have been submitted, when set - unlimited otherwise
 # + requestedBy - Email of the admin who started this run
+# + visibility - Only content with this visibility, when set
 isolated function runBulkIndexLoop(string? contentType, string? contentSubtype, int? maxCount,
-        string? requestedBy) {
+        string? requestedBy, VisibilityFilter? visibility = ()) {
     int totalSubmitted = 0;
     int emptyIncompleteScans = 0;
     foreach int _ in 0 ..< MAX_BULK_INDEX_ITERATIONS {
@@ -1502,7 +1596,7 @@ isolated function runBulkIndexLoop(string? contentType, string? contentSubtype, 
             batchSize = remaining < MAX_BACKFILL_BATCH_SIZE ? remaining : MAX_BACKFILL_BATCH_SIZE;
         }
         // Nothing left to send means the run is done - no point waiting for room first.
-        if !hasUnsentPendingContent(contentType, contentSubtype) {
+        if !hasUnsentPendingContent(contentType, contentSubtype, visibility) {
             break;
         }
         // Only as many as the search service has room for, so it never builds a queue.
@@ -1513,7 +1607,7 @@ isolated function runBulkIndexLoop(string? contentType, string? contentSubtype, 
         }
         batchSize = int:min(batchSize, room);
         BackfillCandidatesResult|error candidatesResult = findBackfillCandidates(contentType, contentSubtype,
-                batchSize);
+                batchSize, visibility = visibility);
         if candidatesResult is error {
             log:printWarn("Smart Search: bulk index scan failed, stopping this run", candidatesResult);
             break;
@@ -1551,13 +1645,15 @@ isolated function runBulkIndexLoop(string? contentType, string? contentSubtype, 
 #
 # + contentType - Filter by content type, when set
 # + contentSubtype - Filter by content subtype, when set
+# + visibility - Only content with this visibility, when set
 # + return - The ids in ascending order, or an error if the list couldn't be read
-isolated function listFailedContentIds(string? contentType, string? contentSubtype) returns int[]|error {
+isolated function listFailedContentIds(string? contentType, string? contentSubtype,
+        VisibilityFilter? visibility = ()) returns int[]|error {
     int[] ids = [];
     int offsetRows = 0;
     while ids.length() < MAX_BULK_INDEX_ITERATIONS * MAX_BACKFILL_BATCH_SIZE {
         database:ContentIndexStatus[] rows = check database:getSmartSearchContentStatus(contentType, contentSubtype,
-                "failed", offsetRows, MAX_STATUS_LIST_COUNT);
+                "failed", offsetRows, MAX_STATUS_LIST_COUNT, visibility ?: "");
         foreach database:ContentIndexStatus row in rows {
             ids.push(row.contentId);
         }
@@ -1577,9 +1673,10 @@ isolated function listFailedContentIds(string? contentType, string? contentSubty
 # + contentSubtype - Filter by content subtype, when set
 # + maxCount - Stop after this many items, when set - unlimited otherwise
 # + requestedBy - Email of the admin who started this run
+# + visibility - Only content with this visibility, when set
 isolated function runBulkRetryFailedLoop(string? contentType, string? contentSubtype, int? maxCount,
-        string? requestedBy) {
-    int[]|error listed = listFailedContentIds(contentType, contentSubtype);
+        string? requestedBy, VisibilityFilter? visibility = ()) {
+    int[]|error listed = listFailedContentIds(contentType, contentSubtype, visibility);
     if listed is error {
         log:printWarn("Smart Search: could not list failed content to retry, stopping this run", listed);
         return;
@@ -1603,7 +1700,7 @@ isolated function runBulkRetryFailedLoop(string? contentType, string? contentSub
         if position > 0 && position % MAX_BACKFILL_BATCH_SIZE == 0 {
             runtime:sleep(BULK_INDEX_BATCH_INTERVAL_SECONDS);
             // The pause is long enough for an admin to fix some of the remaining items - only retry what still needs it.
-            int[]|error current = listFailedContentIds(contentType, contentSubtype);
+            int[]|error current = listFailedContentIds(contentType, contentSubtype, visibility);
             if current is error {
                 log:printWarn("Smart Search: could not re-check the failed list, stopping this run so nothing healthy is re-indexed",
                         current);
@@ -1659,15 +1756,16 @@ isolated function waitForIngestQuota(string userEmail) returns boolean {
 # + contentSubtype - Filter by content subtype, when set
 # + maxCount - Stop once this many have been submitted, when set - unlimited otherwise
 # + retryFailed - Retry the content currently marked failed, instead of indexing content never tried
+# + visibility - Only content with this visibility, when set
 # + return - Whether a run actually started - false if one was already active
 public isolated function startBulkIndex(http:RequestContext ctx, string? contentType, string? contentSubtype,
-        int? maxCount, boolean retryFailed = false) returns BulkIndexStartResult {
-    if !tryStartBulkIndexRun(contentType, contentSubtype, maxCount, retryFailed) {
+        int? maxCount, boolean retryFailed = false, VisibilityFilter? visibility = ()) returns BulkIndexStartResult {
+    if !tryStartBulkIndexRun(contentType, contentSubtype, maxCount, retryFailed, visibility) {
         return {started: false};
     }
     string|error requestedBy = ctx.getWithType(authorization:REQUESTED_BY_USER_EMAIL);
     _ = start runBulkIndexInBackground(contentType, contentSubtype, maxCount,
-            requestedBy is string ? requestedBy : (), retryFailed);
+            requestedBy is string ? requestedBy : (), retryFailed, visibility);
     return {started: true};
 }
 
@@ -1694,8 +1792,32 @@ isolated function reconcileUncheckedCandidates() returns boolean|error {
 # Returns the content that failed to index - reads the saved list, doesn't re-check it live.
 #
 # + return - The list, or an error
-public isolated function listUnindexedContent() returns database:SmartSearchIndexFailure[]|error {
-    return database:getSmartSearchIndexFailures();
+public isolated function listUnindexedContent() returns UnindexedContentItem[]|error {
+    database:SmartSearchIndexFailure[] failures = check database:getSmartSearchIndexFailures();
+    UnindexedContentItem[] items = from database:SmartSearchIndexFailure failure in failures
+        select {
+            contentId: failure.contentId,
+            description: failure.description,
+            contentLink: failure.contentLink,
+            routePath: failure.routePath,
+            errorMessage: failure.errorMessage,
+            updatedOn: failure.updatedOn
+        };
+    // Only the hidden marks are lost if this fails - the list itself is still right.
+    map<database:ContentHiddenState>|error hiddenStates = database:getContentHiddenStates(
+            from UnindexedContentItem item in items select item.contentId);
+    if hiddenStates is error {
+        log:printWarn("Smart Search: could not look up which unindexed content is hidden", hiddenStates);
+        return items;
+    }
+    foreach UnindexedContentItem item in items {
+        database:ContentHiddenState? state = hiddenStates[item.contentId.toString()];
+        if state is database:ContentHiddenState {
+            item.contentHidden = state.contentHidden;
+            item.pageHidden = state.pageHidden;
+        }
+    }
+    return items;
 }
 
 # Live-checks every known failure against the Smart Search service, so the saved list stays current.

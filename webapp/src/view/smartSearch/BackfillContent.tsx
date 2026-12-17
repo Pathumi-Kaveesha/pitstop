@@ -56,6 +56,7 @@ import {
   SmartSearchBulkIndexStartResponse,
 } from "@/types/types";
 import { FILETYPE, CONTENT_SUBTYPE } from "@utils/types";
+import HiddenMarks from "./HiddenMarks";
 
 const PAGE_SIZE = 20;
 
@@ -91,6 +92,8 @@ export default function BackfillContent() {
   const [contentType, setContentType] = useState("");
   const [contentSubtype, setContentSubtype] = useState("");
   const [statusFilter, setStatusFilter] = useState<SmartSearchBackfillStatus | "">("");
+  // Narrows the list only: hidden means switched off or on a hidden page, published means neither.
+  const [visibility, setVisibility] = useState<"" | "hidden" | "published">("");
   // How many rows the list shows at once - blank means the default page size.
   const [listPageSize, setListPageSize] = useState("");
   // Caps one "Index everything" run - blank means unlimited, work through the whole backlog.
@@ -134,6 +137,7 @@ export default function BackfillContent() {
             contentType: contentType || undefined,
             contentSubtype: contentSubtype || undefined,
             status: previewMode && !retryingFailed ? "not_started" : statusFilter || undefined,
+            visibility: visibility || undefined,
             page: targetPage,
             count: pageSize,
           },
@@ -179,7 +183,7 @@ export default function BackfillContent() {
   useEffect(() => {
     void fetchPage(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contentType, contentSubtype, statusFilter, listPageSize, indexLimit]);
+  }, [contentType, contentSubtype, statusFilter, visibility, listPageSize, indexLimit]);
 
   const handleIndexEverything = async () => {
     // Looking at failed items means the click should retry them - never-tried content isn't what's on screen
@@ -197,6 +201,7 @@ export default function BackfillContent() {
             contentSubtype: contentSubtype || undefined,
             maxCount: indexLimit ? Number(indexLimit) : undefined,
             retryFailed: retryFailed || undefined,
+            visibility: visibility || undefined,
           },
         }
       );
@@ -338,6 +343,18 @@ export default function BackfillContent() {
             ))}
           </TextField>
           <TextField
+            select
+            label="Visibility"
+            value={visibility}
+            onChange={(e) => setVisibility(e.target.value as "" | "hidden" | "published")}
+            sx={{ minWidth: 160, flexShrink: 0 }}
+            size="small"
+          >
+            <MenuItem value="">All</MenuItem>
+            <MenuItem value="hidden">Hidden</MenuItem>
+            <MenuItem value="published">Published</MenuItem>
+          </TextField>
+          <TextField
             label="Items per page"
             type="number"
             placeholder={String(PAGE_SIZE)}
@@ -421,10 +438,17 @@ export default function BackfillContent() {
         </Alert>
       )}
 
+      {visibility !== "" && (
+        <Alert severity="info" sx={{ mb: 3, borderRadius: 2 }}>
+          Hidden means the content is switched off, or the page it is on (or a page above it) is hidden. Published means
+          neither. "Index everything" only acts on items with this visibility.
+        </Alert>
+      )}
+
       {statusFilter === "failed" && !previewMode && (
         <Alert severity="info" sx={{ mb: 3, borderRadius: 2 }}>
-          "Index everything" will retry every failed item matching the type and subtype filters. Anything that still
-          can't be indexed fails again with its reason.
+          "Index everything" will retry every failed item matching the type, subtype and visibility filters. Anything that
+          still can't be indexed fails again with its reason.
         </Alert>
       )}
 
@@ -543,6 +567,11 @@ export default function BackfillContent() {
                             sx={{ height: 20, fontSize: "0.7rem" }}
                           />
                         )}
+                        <HiddenMarks
+                          contentHidden={item.contentHidden}
+                          pageHidden={item.pageHidden}
+                          height={20}
+                        />
                         {item.status === "failed" && item.failureReason && (
                           <Typography variant="caption" color="error.main" sx={{ fontSize: "0.7rem" }}>
                             {item.failureReason}

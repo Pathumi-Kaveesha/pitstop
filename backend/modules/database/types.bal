@@ -285,6 +285,31 @@ public type ContentRoutePath record {|
     string routePath;
 |};
 
+# One row of the hidden lookup as the database gives it: 0 or 1 for each flag.
+#
+# + contentId - Id of the content
+# + contentHidden - 1 when the content itself is switched off
+# + pageHidden - 1 when the page it is on, or a page above that, is hidden
+type ContentHiddenRow record {|
+    @sql:Column {name: "content_id"}
+    int contentId;
+    @sql:Column {name: "content_hidden"}
+    int contentHidden;
+    @sql:Column {name: "page_hidden"}
+    int pageHidden;
+|};
+
+# Whether one content item is hidden, and whether the page it is on is hidden.
+#
+# + contentId - Id of the content
+# + contentHidden - True when the content itself is switched off
+# + pageHidden - True when the page it is on, or a page above that, is hidden
+public type ContentHiddenState record {|
+    int contentId;
+    boolean contentHidden;
+    boolean pageHidden;
+|};
+
 # One content item's raw indexing status, for the admin bulk-index status list.
 #
 # + contentId - Id of the content

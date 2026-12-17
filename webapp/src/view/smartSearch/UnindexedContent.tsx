@@ -39,6 +39,7 @@ import { AppConfig } from "@config/config";
 import { ApiService } from "@utils/apiService";
 import { parseDateAsUtc } from "@utils/utils";
 import { SmartSearchIndexFailure } from "@/types/types";
+import HiddenMarks from "./HiddenMarks";
 
 // Admin page listing content that failed Smart Search indexing
 const FAILURES_PER_PAGE = 10;
@@ -336,6 +337,10 @@ export default function UnindexedContent() {
                     <Typography variant="subtitle1" fontWeight={600} sx={{ fontSize: "1rem" }}>
                       {entry.description}
                     </Typography>
+                    <HiddenMarks
+                      contentHidden={entry.contentHidden}
+                      pageHidden={entry.pageHidden}
+                    />
                     <Chip
                       component="a"
                       href={entry.contentLink}

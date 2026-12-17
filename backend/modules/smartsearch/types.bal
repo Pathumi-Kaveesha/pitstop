@@ -135,6 +135,31 @@ public type BackfillCandidatesResult record {|
 # Where one content item stands in an admin bulk-index run.
 public type BackfillStatus "not_started"|"queued"|"in_progress"|"indexed"|"failed";
 
+# One content that failed to index, with whether sellers can see it, for the admin list.
+#
+# + contentId - Id of the content
+# + description - The content's title, for display
+# + contentLink - The content's link
+# + routePath - The Pitstop page this content is on
+# + errorMessage - Why indexing failed
+# + updatedOn - When this failure was last confirmed
+# + contentHidden - True when the content itself is switched off
+# + pageHidden - True when the page it is on, or a page above that, is hidden
+public type UnindexedContentItem record {|
+    int contentId;
+    string description;
+    string contentLink;
+    string routePath;
+    string errorMessage;
+    string updatedOn;
+    boolean contentHidden = false;
+    boolean pageHidden = false;
+|};
+
+# Which content the admin status list and an index run cover by visibility: "hidden" is content that is switched off or
+# sits on a hidden page, "published" is content that is neither.
+public type VisibilityFilter "hidden"|"published";
+
 # One content item's status, for the admin bulk-index status list.
 #
 # + contentId - Id of the content
@@ -143,6 +168,8 @@ public type BackfillStatus "not_started"|"queued"|"in_progress"|"indexed"|"faile
 # + contentSubtype - Subtype of the content, when set
 # + contentLink - The content's link
 # + routePath - The Pitstop page this content is on, empty when it has none
+# + contentHidden - True when the content itself is switched off
+# + pageHidden - True when the page it is on, or a page above that, is hidden
 # + status - Where this item stands
 # + failureReason - Why it failed, when status is "failed"
 public type BackfillStatusItem record {|
@@ -152,6 +179,8 @@ public type BackfillStatusItem record {|
     string? contentSubtype;
     string contentLink;
     string routePath = "";
+    boolean contentHidden = false;
+    boolean pageHidden = false;
     BackfillStatus status;
     string? failureReason;
 |};
@@ -180,12 +209,14 @@ public type BackfillStatusResult record {|
 # + maxCount - How many items the run may send in total, when limited
 # + submitted - How many items the run has sent so far
 # + retryFailed - True if the run retries failed content - those items already show as failed, so none are queued
+# + visibility - The visibility the run is limited to, when set
 type BulkRunScope record {|
     string? contentType;
     string? contentSubtype;
     int? maxCount;
     int submitted;
     boolean retryFailed;
+    VisibilityFilter? visibility;
 |};
 
 # Result of trying to start an "index everything" run.

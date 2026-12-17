@@ -1411,9 +1411,10 @@ isolated function getIndexingInfoQuery(int contentId) returns sql:ParameterizedQ
 # + contentSubtype - Filter by content subtype, when set
 # + afterContentId - Only rows with a higher id than this - 0 to start from the beginning
 # + candidateLimit - How many rows to fetch, wider than what the caller will actually use
+# + visibility - Which visibility to narrow down to - see smartSearchVisibilityCondition
 # + return - SQL parameterized query
 isolated function getSmartSearchBackfillCandidatesQuery(string? contentType, string? contentSubtype,
-        int afterContentId, int candidateLimit) returns sql:ParameterizedQuery {
+        int afterContentId, int candidateLimit, string visibility = "") returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT
             content_id,
@@ -1423,7 +1424,7 @@ isolated function getSmartSearchBackfillCandidatesQuery(string? contentType, str
             content_link,
             transcript_link
         FROM
-            content
+            content c
         WHERE
             is_deleted = false
             AND content_id > ${afterContentId}
@@ -1436,7 +1437,24 @@ isolated function getSmartSearchBackfillCandidatesQuery(string? contentType, str
     if contentSubtype is string {
         query = sql:queryConcat(query, ` AND content_sub_type = ${contentSubtype}`);
     }
-    return sql:queryConcat(query, ` ORDER BY content_id LIMIT ${candidateLimit}`);
+    return sql:queryConcat(query, smartSearchVisibilityCondition(visibility),
+            ` ORDER BY content_id LIMIT ${candidateLimit}`);
+}
+
+# The extra WHERE condition for the visibility choice - "hidden" (content switched off, or on a hidden page), "published"
+# (neither), or anything else for no filter.
+#
+# + visibility - Which visibility to narrow down to
+# + return - SQL parameterized query fragment
+isolated function smartSearchVisibilityCondition(string visibility) returns sql:ParameterizedQuery {
+    if visibility == "hidden" {
+        return sql:queryConcat(` AND (COALESCE(c.is_visible, 1) = 0 OR `, contentOnHiddenPage(), `)`);
+    }
+    if visibility == "published" {
+        // NOT needs a definite true/false: pageOrAncestorHidden never gives NULL, so pageless content stays in.
+        return sql:queryConcat(` AND NOT (COALESCE(c.is_visible, 1) = 0 OR `, contentOnHiddenPage(), `)`);
+    }
+    return ``;
 }
 
 # The extra WHERE condition for one status bucket - "indexed", "failed", "pending" (neither), or anything else for no filter.
@@ -1463,9 +1481,10 @@ isolated function smartSearchStatusBucketCondition(string bucket) returns sql:Pa
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
 # + offsetRows - How many matching rows to skip
 # + pageSize - How many rows to fetch
+# + visibility - Which visibility to narrow down to - see smartSearchVisibilityCondition
 # + return - SQL parameterized query
 isolated function getSmartSearchContentStatusQuery(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize) returns sql:ParameterizedQuery {
+        int offsetRows, int pageSize, string visibility = "") returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT
             c.content_id,
@@ -1488,7 +1507,7 @@ isolated function getSmartSearchContentStatusQuery(string? contentType, string? 
     if contentSubtype is string {
         query = sql:queryConcat(query, ` AND c.content_sub_type = ${contentSubtype}`);
     }
-    query = sql:queryConcat(query, smartSearchStatusBucketCondition(bucket));
+    query = sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility));
     return sql:queryConcat(query, ` ORDER BY c.content_id LIMIT ${pageSize} OFFSET ${offsetRows}`);
 }
 
@@ -1497,9 +1516,10 @@ isolated function getSmartSearchContentStatusQuery(string? contentType, string? 
 # + contentType - Filter by content type, when set
 # + contentSubtype - Filter by content subtype, when set
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
+# + visibility - Which visibility to narrow down to - see smartSearchVisibilityCondition
 # + return - SQL parameterized query
-isolated function getSmartSearchContentStatusCountQuery(string? contentType, string? contentSubtype, string bucket)
-        returns sql:ParameterizedQuery {
+isolated function getSmartSearchContentStatusCountQuery(string? contentType, string? contentSubtype, string bucket,
+        string visibility = "") returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT COUNT(*)
         FROM content c
@@ -1512,7 +1532,7 @@ isolated function getSmartSearchContentStatusCountQuery(string? contentType, str
     if contentSubtype is string {
         query = sql:queryConcat(query, ` AND c.content_sub_type = ${contentSubtype}`);
     }
-    return sql:queryConcat(query, smartSearchStatusBucketCondition(bucket));
+    return sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility));
 }
 
 # Query to get content that failed to index.
@@ -1563,6 +1583,27 @@ isolated function getContentRoutePathsQuery(int[] contentIds) returns sql:Parame
             route sec_route ON sec_route.route_id = sec.route_id
         LEFT JOIN
             route direct_route ON direct_route.route_id = c.route_id
+        WHERE
+            c.content_id IN (`, idList, `)
+    `);
+}
+
+# Query for whether each of the given content items is hidden itself, and whether the page it is on is hidden.
+#
+# + contentIds - The content ids to look up, at least one
+# + return - SQL parameterized query
+isolated function getContentHiddenStatesQuery(int[] contentIds) returns sql:ParameterizedQuery {
+    sql:ParameterizedQuery idList = `${contentIds[0]}`;
+    foreach int i in 1 ..< contentIds.length() {
+        idList = sql:queryConcat(idList, `, `, `${contentIds[i]}`);
+    }
+    return sql:queryConcat(`
+        SELECT
+            c.content_id,
+            CAST(COALESCE(c.is_visible, 1) = 0 AS SIGNED) AS content_hidden,
+            CAST(`, contentOnHiddenPage(), ` AS SIGNED) AS page_hidden
+        FROM
+            content c
         WHERE
             c.content_id IN (`, idList, `)
     `);
@@ -1628,6 +1669,15 @@ isolated function pageOrAncestorHidden(sql:ParameterizedQuery routeExpr) returns
 isolated function contentOnVisiblePage() returns sql:ParameterizedQuery {
     return sql:queryConcat(`NOT `, pageOrAncestorHidden(
         `COALESCE(c.route_id, (SELECT hs.route_id FROM section hs WHERE hs.section_id = c.section_id))`));
+}
+
+# Condition that is true when the content `c` is on a hidden page (the page, or any page above it, is hidden).
+# A content with no page is not on a hidden page.
+#
+# + return - SQL condition
+isolated function contentOnHiddenPage() returns sql:ParameterizedQuery {
+    return pageOrAncestorHidden(
+            `COALESCE(c.route_id, (SELECT hs.route_id FROM section hs WHERE hs.section_id = c.section_id))`);
 }
 
 # Same as contentOnVisiblePage, but only for ordinary users; admins see everything.

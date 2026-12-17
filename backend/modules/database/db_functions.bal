@@ -350,11 +350,13 @@ public isolated function getIndexingInfo(int contentId) returns IndexingInfo?|er
 # + contentSubtype - Filter by content subtype, when set
 # + afterContentId - Only rows with a higher id than this - 0 to start from the beginning
 # + candidateLimit - How many rows to fetch
+# + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + return - Matching content, or an error
 public isolated function getSmartSearchBackfillCandidates(string? contentType, string? contentSubtype,
-        int afterContentId, int candidateLimit) returns IndexingInfo[]|error {
+        int afterContentId, int candidateLimit, string visibility = "") returns IndexingInfo[]|error {
     stream<IndexingInfo, sql:Error?> resultStream = dbClient->query(
-            getSmartSearchBackfillCandidatesQuery(contentType, contentSubtype, afterContentId, candidateLimit));
+            getSmartSearchBackfillCandidatesQuery(contentType, contentSubtype, afterContentId, candidateLimit,
+                visibility));
     return from IndexingInfo result in resultStream
         select result;
 }
@@ -366,11 +368,12 @@ public isolated function getSmartSearchBackfillCandidates(string? contentType, s
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
 # + offsetRows - How many matching rows to skip
 # + pageSize - How many rows to fetch
+# + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + return - Matching content, or an error
 public isolated function getSmartSearchContentStatus(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize) returns ContentIndexStatus[]|error {
+        int offsetRows, int pageSize, string visibility = "") returns ContentIndexStatus[]|error {
     stream<ContentIndexStatus, sql:Error?> resultStream = dbClient->query(
-            getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize));
+            getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize, visibility));
     return from ContentIndexStatus result in resultStream
         select result;
 }
@@ -380,10 +383,11 @@ public isolated function getSmartSearchContentStatus(string? contentType, string
 # + contentType - Filter by content type, when set
 # + contentSubtype - Filter by content subtype, when set
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
+# + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + return - The count, or an error
-public isolated function getSmartSearchContentStatusCount(string? contentType, string? contentSubtype, string bucket)
-        returns int|error {
-    return dbClient->queryRow(getSmartSearchContentStatusCountQuery(contentType, contentSubtype, bucket));
+public isolated function getSmartSearchContentStatusCount(string? contentType, string? contentSubtype, string bucket,
+        string visibility = "") returns int|error {
+    return dbClient->queryRow(getSmartSearchContentStatusCountQuery(contentType, contentSubtype, bucket, visibility));
 }
 
 # Get content that failed to index.
@@ -410,6 +414,31 @@ public isolated function getContentRoutePaths(int[] contentIds) returns map<stri
             routePaths[result.contentId.toString()] = result.routePath;
         };
     return routePaths;
+}
+
+# Get whether each of the given content items is hidden, and whether its page is hidden. A long list is asked about
+# in chunks, so it never reaches the database's cap on bound values.
+#
+# + contentIds - The content ids to look up
+# + return - Each content id's state, as a map keyed by the id, or an error
+public isolated function getContentHiddenStates(int[] contentIds) returns map<ContentHiddenState>|error {
+    map<ContentHiddenState> states = {};
+    int chunkStart = 0;
+    while chunkStart < contentIds.length() {
+        int chunkEnd = int:min(chunkStart + HIDDEN_LOOKUP_CHUNK_SIZE, contentIds.length());
+        stream<ContentHiddenRow, sql:Error?> resultStream = dbClient->query(
+                getContentHiddenStatesQuery(contentIds.slice(chunkStart, chunkEnd)));
+        check from ContentHiddenRow result in resultStream
+            do {
+                states[result.contentId.toString()] = {
+                    contentId: result.contentId,
+                    contentHidden: result.contentHidden == 1,
+                    pageHidden: result.pageHidden == 1
+                };
+            };
+        chunkStart = chunkEnd;
+    }
+    return states;
 }
 
 # Clear an indexing failure.
