@@ -1180,9 +1180,10 @@ isolated function hasUnsentPendingContent(string? contentType, string? contentSu
 # + contentSubtype - Filter by content subtype, when set
 # + page - Which page to return (1-based)
 # + count - How many items per page
+# + visibilityFilter - Only include content with this visibility, when set
 # + return - A page of results, or an error
-isolated function getInProgressStatusPage(string? contentType, string? contentSubtype, int page, int count)
-        returns BackfillStatusResult|error {
+isolated function getInProgressStatusPage(string? contentType, string? contentSubtype, int page, int count,
+        VisibilityFilter? visibilityFilter = ()) returns BackfillStatusResult|error {
     BackfillStatusItem[] matching = [];
     foreach int contentId in backfillReservationContentIds() {
         database:IndexingInfo?|error info = database:getIndexingInfo(contentId);
@@ -1204,6 +1205,14 @@ isolated function getInProgressStatusPage(string? contentType, string? contentSu
         });
     }
 
+    if visibilityFilter is VisibilityFilter {
+        map<database:ContentHiddenState> states = check database:getContentHiddenStates(
+                from BackfillStatusItem item in matching select item.contentId);
+        matching = from BackfillStatusItem item in matching
+            where matchesVisibility(states[item.contentId.toString()], visibilityFilter)
+            select item;
+    }
+
     int totalCount = matching.length();
     int totalPages = totalCount == 0 ? 1 : ((totalCount - 1) / count) + 1;
     int effectivePage = page > totalPages ? totalPages : page;
@@ -1219,6 +1228,21 @@ isolated function getInProgressStatusPage(string? contentType, string? contentSu
         countIsApproximate: false,
         running: isBulkIndexRunning()
     };
+}
+
+# Whether a content passes the visibility choice. Hidden means switched off or on a hidden page; published means neither.
+# Content that can no longer be found (removed meanwhile) passes neither.
+#
+# + state - The content's hidden state, () when it was not found
+# + visibilityFilter - The choice
+# + return - True when it belongs in the list
+isolated function matchesVisibility(database:ContentHiddenState? state, VisibilityFilter visibilityFilter)
+        returns boolean {
+    if state is () {
+        return false;
+    }
+    boolean hidden = state.contentHidden || state.pageHidden;
+    return visibilityFilter == "hidden" ? hidden : !hidden;
 }
 
 # The items a run with a limit will send next, in the order it sends them: the first not-yet-sent ones matching the run.
@@ -1335,12 +1359,15 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
 # + page - Which page to return (1-based)
 # + count - How many items per page
 # + userJwt - The admin's login token, forwarded so the service can check it
+# + visibilityFilter - Only include content with this visibility, when set
 # + return - A page of results, or an error
 public isolated function getBackfillStatusList(string? contentType, string? contentSubtype,
-        BackfillStatus? statusFilter, int page, int count, string? userJwt = ()) returns BackfillStatusResult|error {
+        BackfillStatus? statusFilter, int page, int count, string? userJwt = (),
+        VisibilityFilter? visibilityFilter = ()) returns BackfillStatusResult|error {
     // In the background: the list is read from the database and never waits on the search service. A newly confirmed item shows from the next load.
     _ = start syncIndexedMarkers(userJwt);
-    BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count);
+    BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count,
+            visibilityFilter);
     // Only a missing page link is lost if this fails - the list itself is still right.
     map<string>|error routePaths = database:getContentRoutePaths(
             from BackfillStatusItem item in result.items select item.contentId);
@@ -1350,6 +1377,20 @@ public isolated function getBackfillStatusList(string? contentType, string? cont
     }
     foreach BackfillStatusItem item in result.items {
         item.routePath = routePaths[item.contentId.toString()] ?: "";
+    }
+    // Only the hidden marks are lost if this fails - the list itself is still right.
+    map<database:ContentHiddenState>|error hiddenStates = database:getContentHiddenStates(
+            from BackfillStatusItem item in result.items select item.contentId);
+    if hiddenStates is error {
+        log:printWarn("Smart Search: could not look up which listed content is hidden", hiddenStates);
+        return result;
+    }
+    foreach BackfillStatusItem item in result.items {
+        database:ContentHiddenState? state = hiddenStates[item.contentId.toString()];
+        if state is database:ContentHiddenState {
+            item.contentHidden = state.contentHidden;
+            item.pageHidden = state.pageHidden;
+        }
     }
     return result;
 }
@@ -1361,9 +1402,11 @@ public isolated function getBackfillStatusList(string? contentType, string? cont
 # + statusFilter - Only include items in this status, when set
 # + page - Which page to return (1-based)
 # + count - How many items per page
+# + visibilityFilter - Only include content with this visibility, when set
 # + return - A page of results, or an error
 isolated function getBackfillStatusPage(string? contentType, string? contentSubtype,
-        BackfillStatus? statusFilter, int page, int count) returns BackfillStatusResult|error {
+        BackfillStatus? statusFilter, int page, int count, VisibilityFilter? visibilityFilter = ())
+        returns BackfillStatusResult|error {
     int effectiveCount = count;
     if effectiveCount < 1 {
         effectiveCount = 1;
@@ -1374,7 +1417,7 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
 
     // "in progress" only exists live, in memory - the database has no notion of it at all.
     if statusFilter == "in_progress" {
-        return getInProgressStatusPage(contentType, contentSubtype, requestedPage, effectiveCount);
+        return getInProgressStatusPage(contentType, contentSubtype, requestedPage, effectiveCount, visibilityFilter);
     }
 
     // A run with a limit only queues the next few, so those are looked up first and used for both the queued
@@ -1396,10 +1439,17 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
         limitedQueuedIds = ids;
     }
     if statusFilter == "queued" && limitedQueued is database:ContentIndexStatus[] {
+        map<database:ContentHiddenState> queuedStates = {};
+        if visibilityFilter is VisibilityFilter {
+            queuedStates = check database:getContentHiddenStates(
+                    from database:ContentIndexStatus queuedRow in limitedQueued select queuedRow.contentId);
+        }
         database:ContentIndexStatus[] shown = [];
         foreach database:ContentIndexStatus queuedRow in limitedQueued {
+            boolean passesVisibility = visibilityFilter is ()
+                || matchesVisibility(queuedStates[queuedRow.contentId.toString()], visibilityFilter);
             if (contentType is () || queuedRow.contentType == contentType)
-                    && (contentSubtype is () || queuedRow.contentSubtype == contentSubtype) {
+                    && (contentSubtype is () || queuedRow.contentSubtype == contentSubtype) && passesVisibility {
                 shown.push(queuedRow);
             }
         }
@@ -1424,13 +1474,15 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
         : statusFilter == "failed" ? "failed"
         : (statusFilter == "not_started" || statusFilter == "queued") ? "pending"
         : "all";
-    int totalCount = check database:getSmartSearchContentStatusCount(listContentType, listContentSubtype, bucket);
+    string visibility = visibilityFilter ?: "";
+    int totalCount = check database:getSmartSearchContentStatusCount(listContentType, listContentSubtype, bucket,
+            visibility);
     int totalPages = totalCount == 0 ? 1 : ((totalCount - 1) / effectiveCount) + 1;
     int effectivePage = requestedPage > totalPages ? totalPages : requestedPage;
     int offsetRows = (effectivePage - 1) * effectiveCount;
 
     database:ContentIndexStatus[] rows = check database:getSmartSearchContentStatus(listContentType,
-            listContentSubtype, bucket, offsetRows, effectiveCount);
+            listContentSubtype, bucket, offsetRows, effectiveCount, visibility);
     BackfillStatusItem[] items = [];
     foreach database:ContentIndexStatus row in rows {
         BackfillStatus status = classifyBackfillStatus(row, limitedQueuedIds);

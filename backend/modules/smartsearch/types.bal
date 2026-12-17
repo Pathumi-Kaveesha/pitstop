@@ -135,6 +135,10 @@ public type BackfillCandidatesResult record {|
 # Where one content item stands in an admin bulk-index run.
 public type BackfillStatus "not_started"|"queued"|"in_progress"|"indexed"|"failed";
 
+# Which content the admin status list shows by visibility: "hidden" is content that is switched off or sits on a hidden page,
+# "published" is content that is neither.
+public type VisibilityFilter "hidden"|"published";
+
 # One content item's status, for the admin bulk-index status list.
 #
 # + contentId - Id of the content
@@ -143,6 +147,8 @@ public type BackfillStatus "not_started"|"queued"|"in_progress"|"indexed"|"faile
 # + contentSubtype - Subtype of the content, when set
 # + contentLink - The content's link
 # + routePath - The Pitstop page this content is on, empty when it has none
+# + contentHidden - True when the content itself is switched off
+# + pageHidden - True when the page it is on, or a page above that, is hidden
 # + status - Where this item stands
 # + failureReason - Why it failed, when status is "failed"
 public type BackfillStatusItem record {|
@@ -152,6 +158,8 @@ public type BackfillStatusItem record {|
     string? contentSubtype;
     string contentLink;
     string routePath = "";
+    boolean contentHidden = false;
+    boolean pageHidden = false;
     BackfillStatus status;
     string? failureReason;
 |};

@@ -2291,11 +2291,13 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + contentType - Filter by content type, when set
     # + contentSubtype - Filter by content subtype, when set
     # + status - Only include items in this status, when set
+    # + visibility - Only include content that is hidden (switched off or on a hidden page) or published, when set
     # + page - Which page to return (1-based)
     # + count - How many items per page, capped at 100
     # + return - A page of results, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
     resource function get smart\-search/backfill\-status(http:RequestContext ctx, string? contentType = (),
-            string? contentSubtype = (), smartsearch:BackfillStatus? status = (), int page = 1, int count = 20)
+            string? contentSubtype = (), smartsearch:BackfillStatus? status = (),
+            smartsearch:VisibilityFilter? visibility = (), int page = 1, int count = 20)
         returns smartsearch:BackfillStatusResult|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
@@ -2307,7 +2309,8 @@ service http:InterceptableService / on new http:Listener(9090) {
         }
 
         smartsearch:BackfillStatusResult|error result =
-            smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count, smartsearch:userJwtOf(ctx));
+            smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count,
+                    smartsearch:userJwtOf(ctx), visibility);
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{

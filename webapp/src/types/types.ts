@@ -829,6 +829,8 @@ export interface SmartSearchIndexFailure {
   routePath: string;
   errorMessage: string;
   updatedOn: string;
+  contentHidden: boolean;
+  pageHidden: boolean;
 }
 
 export interface SmartSearchBackfillCandidate {
@@ -860,6 +862,8 @@ export interface SmartSearchBackfillStatusItem {
   contentSubtype: string | null;
   contentLink: string;
   routePath: string;
+  contentHidden: boolean;
+  pageHidden: boolean;
   status: SmartSearchBackfillStatus;
   failureReason: string | null;
 }

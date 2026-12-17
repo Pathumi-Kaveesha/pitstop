@@ -366,11 +366,12 @@ public isolated function getSmartSearchBackfillCandidates(string? contentType, s
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
 # + offsetRows - How many matching rows to skip
 # + pageSize - How many rows to fetch
+# + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + return - Matching content, or an error
 public isolated function getSmartSearchContentStatus(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize) returns ContentIndexStatus[]|error {
+        int offsetRows, int pageSize, string visibility = "") returns ContentIndexStatus[]|error {
     stream<ContentIndexStatus, sql:Error?> resultStream = dbClient->query(
-            getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize));
+            getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize, visibility));
     return from ContentIndexStatus result in resultStream
         select result;
 }
@@ -380,19 +381,29 @@ public isolated function getSmartSearchContentStatus(string? contentType, string
 # + contentType - Filter by content type, when set
 # + contentSubtype - Filter by content subtype, when set
 # + bucket - Which status bucket to narrow down to - see smartSearchStatusBucketCondition
+# + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
 # + return - The count, or an error
-public isolated function getSmartSearchContentStatusCount(string? contentType, string? contentSubtype, string bucket)
-        returns int|error {
-    return dbClient->queryRow(getSmartSearchContentStatusCountQuery(contentType, contentSubtype, bucket));
+public isolated function getSmartSearchContentStatusCount(string? contentType, string? contentSubtype, string bucket,
+        string visibility = "") returns int|error {
+    return dbClient->queryRow(getSmartSearchContentStatusCountQuery(contentType, contentSubtype, bucket, visibility));
 }
 
 # Get content that failed to index.
 #
 # + return - The list, or an error
 public isolated function getSmartSearchIndexFailures() returns SmartSearchIndexFailure[]|error {
-    stream<SmartSearchIndexFailure, sql:Error?> resultStream = dbClient->query(getSmartSearchIndexFailuresQuery());
-    return from SmartSearchIndexFailure result in resultStream
-        select result;
+    stream<SmartSearchIndexFailureRow, sql:Error?> resultStream = dbClient->query(getSmartSearchIndexFailuresQuery());
+    return from SmartSearchIndexFailureRow result in resultStream
+        select {
+            contentId: result.contentId,
+            description: result.description,
+            contentLink: result.contentLink,
+            routePath: result.routePath,
+            errorMessage: result.errorMessage,
+            updatedOn: result.updatedOn,
+            contentHidden: result.contentHidden == 1,
+            pageHidden: result.pageHidden == 1
+        };
 }
 
 # Get the Pitstop page each of the given content items is on.
@@ -410,6 +421,27 @@ public isolated function getContentRoutePaths(int[] contentIds) returns map<stri
             routePaths[result.contentId.toString()] = result.routePath;
         };
     return routePaths;
+}
+
+# Get whether each of the given content items is hidden, and whether its page is hidden.
+#
+# + contentIds - The content ids to look up
+# + return - Each content id's state, as a map keyed by the id, or an error
+public isolated function getContentHiddenStates(int[] contentIds) returns map<ContentHiddenState>|error {
+    map<ContentHiddenState> states = {};
+    if contentIds.length() == 0 {
+        return states;
+    }
+    stream<ContentHiddenRow, sql:Error?> resultStream = dbClient->query(getContentHiddenStatesQuery(contentIds));
+    check from ContentHiddenRow result in resultStream
+        do {
+            states[result.contentId.toString()] = {
+                contentId: result.contentId,
+                contentHidden: result.contentHidden == 1,
+                pageHidden: result.pageHidden == 1
+            };
+        };
+    return states;
 }
 
 # Clear an indexing failure.
