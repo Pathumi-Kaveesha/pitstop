@@ -138,8 +138,8 @@ export default function BackfillContent() {
             contentSubtype: contentSubtype || undefined,
             status: previewMode && !retryingFailed ? "not_started" : statusFilter || undefined,
             visibility: visibility || undefined,
-            // Latest first, except while previewing what "Index everything" will index, which goes oldest first
-            sort: previewMode ? "oldest" : "newest",
+            // Latest first, except what "Index everything" will index (the preview and the queue), which goes oldest first
+            sort: previewMode || statusFilter === "queued" ? "oldest" : "newest",
             page: targetPage,
             count: pageSize,
           },
