@@ -118,6 +118,8 @@ const ContentDialogBox = ({
   const theme = useTheme();
   // Whether the saved transcript link has been read into the form, so one that failed to load is never replaced by nothing
   const [transcriptLoaded, setTranscriptLoaded] = useState(false);
+  // Whether the admin typed in the transcript box while the saved one was still loading
+  const transcriptEdited = useRef(false);
   const tagInfo = useAppSelector((state: RootState) =>
     state.page.tagData.map((tag: TagResponse) => tag.tagName),
   );
@@ -283,12 +285,18 @@ const ContentDialogBox = ({
       return;
     }
     setTranscriptLoaded(false);
+    transcriptEdited.current = false;
     // An answer that arrives after the form moved on (another kind chosen, or the dialog closed) is not used
     let current = true;
     ApiService.getInstance()
       .get<{ transcriptLink: string }>(AppConfig.serviceUrls.getTranscriptLink(contentId))
       .then((response) => {
         if (!current) {
+          return;
+        }
+        // What the admin typed meanwhile is kept; the saved one is not put over it
+        if (transcriptEdited.current) {
+          setTranscriptLoaded(true);
           return;
         }
         // A transcript that belonged to a video, course or record is not carried over to a web page: it described something else
@@ -510,7 +518,10 @@ const ContentDialogBox = ({
                 name="transcriptLink"
                 placeholder="https://docs.google.com/document/d/..."
                 value={formik.values.transcriptLink}
-                onChange={formik.handleChange}
+                onChange={(e) => {
+                  transcriptEdited.current = true;
+                  formik.handleChange(e);
+                }}
                 onBlur={formik.handleBlur}
                 error={formik.touched.transcriptLink && Boolean(formik.errors.transcriptLink)}
                 helperText={formik.touched.transcriptLink && formik.errors.transcriptLink}
