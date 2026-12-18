@@ -1859,7 +1859,9 @@ service http:InterceptableService / on new http:Listener(9090) {
                         body: customError
                     };
                 }
-                if hadTranscript && contentLink is string && contentLink != previousInfo.contentLink
+                // Moved here from a type that needed one: that transcript is cleared below, not asked about again.
+                if hadTranscript && !smartsearch:requiresTranscript(previousInfo.contentType, previousInfo.contentSubtype)
+                        && contentLink is string && contentLink != previousInfo.contentLink
                         && (transcriptLink ?: previousTranscript) == previousTranscript {
                     string customError = "Update or remove the transcript link too - it should describe the new "
                         + "content link.";
