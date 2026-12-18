@@ -21,7 +21,7 @@ import httpx
 from answering import llm_client
 
 
-def test_key_is_sent_as_x_api_key_by_default(monkeypatch):
+def test_key_is_sent_as_x_api_key_when_that_is_the_header(monkeypatch):
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -33,6 +33,7 @@ def test_key_is_sent_as_x_api_key_by_default(monkeypatch):
         })
 
     monkeypatch.setattr(llm_client, "ANTHROPIC_API_KEY", "secret-key")
+    monkeypatch.setattr(llm_client, "ANTHROPIC_API_KEY_HEADER", "X-Api-Key")
     real = llm_client._Client
     monkeypatch.setattr(
         llm_client, "_Client", lambda **kw: real(**kw, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
