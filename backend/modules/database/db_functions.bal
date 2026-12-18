@@ -369,11 +369,14 @@ public isolated function getSmartSearchBackfillCandidates(string? contentType, s
 # + offsetRows - How many matching rows to skip
 # + pageSize - How many rows to fetch
 # + visibility - "hidden" or "published" to narrow down by visibility, anything else for all
+# + newestFirst - Newest content first; otherwise oldest first, which is the order an index run works in
 # + return - Matching content, or an error
 public isolated function getSmartSearchContentStatus(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize, string visibility = "") returns ContentIndexStatus[]|error {
+        int offsetRows, int pageSize, string visibility = "", boolean newestFirst = false)
+        returns ContentIndexStatus[]|error {
     stream<ContentIndexStatus, sql:Error?> resultStream = dbClient->query(
-            getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize, visibility));
+            getSmartSearchContentStatusQuery(contentType, contentSubtype, bucket, offsetRows, pageSize, visibility,
+                newestFirst));
     return from ContentIndexStatus result in resultStream
         select result;
 }

@@ -94,6 +94,19 @@ export const extractFileIdFromURL = (link: string | undefined): string | null =>
   }
 };
 
+// A Google Docs or Drive link: the only kind a transcript link can be read from.
+export const isGoogleDriveLink = (value: string): boolean => {
+  try {
+    const url = new URL(value.trim());
+    return (
+      url.protocol === "https:" &&
+      (url.hostname === "docs.google.com" || url.hostname === GOOGLE_DRIVE_DOMAIN)
+    );
+  } catch {
+    return false;
+  }
+};
+
 export const isGoogleDriveFolderLink = (url: string): boolean => {
   return (
     url.includes(`${GOOGLE_DRIVE_DOMAIN}/drive/folders/`) ||

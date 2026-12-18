@@ -1482,9 +1482,11 @@ isolated function smartSearchStatusBucketCondition(string bucket) returns sql:Pa
 # + offsetRows - How many matching rows to skip
 # + pageSize - How many rows to fetch
 # + visibility - Which visibility to narrow down to - see smartSearchVisibilityCondition
+# + newestFirst - Newest content first; otherwise oldest first, which is the order an index run works in
 # + return - SQL parameterized query
 isolated function getSmartSearchContentStatusQuery(string? contentType, string? contentSubtype, string bucket,
-        int offsetRows, int pageSize, string visibility = "") returns sql:ParameterizedQuery {
+        int offsetRows, int pageSize, string visibility = "", boolean newestFirst = false)
+        returns sql:ParameterizedQuery {
     sql:ParameterizedQuery query = `
         SELECT
             c.content_id,
@@ -1508,7 +1510,8 @@ isolated function getSmartSearchContentStatusQuery(string? contentType, string? 
         query = sql:queryConcat(query, ` AND c.content_sub_type = ${contentSubtype}`);
     }
     query = sql:queryConcat(query, smartSearchStatusBucketCondition(bucket), smartSearchVisibilityCondition(visibility));
-    return sql:queryConcat(query, ` ORDER BY c.content_id LIMIT ${pageSize} OFFSET ${offsetRows}`);
+    sql:ParameterizedQuery orderClause = newestFirst ? ` ORDER BY c.content_id DESC` : ` ORDER BY c.content_id`;
+    return sql:queryConcat(query, orderClause, ` LIMIT ${pageSize} OFFSET ${offsetRows}`);
 }
 
 # Query for how many content items fall in one status bucket, for the admin bulk-index status list.

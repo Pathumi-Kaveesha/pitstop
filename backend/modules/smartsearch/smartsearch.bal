@@ -237,10 +237,15 @@ public isolated function isWebPageLink(string link) returns boolean {
 #
 # + contentType - Type of the content
 # + contentSubtype - Subtype of the content, when set
+# + transcriptLink - The content's transcript link, when set
 # + link - The link that would be indexed
 # + return - Whether this content should also be indexed
-public isolated function isContentLinkIndexable(string contentType, string? contentSubtype, string link)
-        returns boolean {
+public isolated function isContentLinkIndexable(string contentType, string? contentSubtype, string? transcriptLink,
+        string link) returns boolean {
+    // A transcript link is a stand-in document, so it is a Google Drive link whatever the content's own link is.
+    if usesTranscript(contentType, contentSubtype, transcriptLink) {
+        return isIndexableLink(link);
+    }
     // No subtype is shown as Generic in Pitstop, so it follows the same rule: a webpage only.
     if contentType == "external" && (contentSubtype == "generic" || isSubtypeBlank(contentSubtype)) {
         return isWebPageLink(link);
@@ -374,6 +379,21 @@ isolated function recordIndexFailure(int contentId, string reason) {
     }
 }
 
+# The reason shown to admins for a website Pitstop could not read. The web page reader words it as
+# "Could not read that page." whether the site is private, needs a login, is internal or just timed out, which tells an
+# admin nothing to do, so these are replaced by what they can do: add a transcript link. A Drive link saved as a web
+# page is told which kinds to choose from. Every other reason is left as it is.
+#
+# + reason - The reason as the search service saved it
+# + return - The reason to show
+public isolated function adminFailureReason(string reason) returns string {
+    if WEB_PAGE_UNREADABLE_REASONS.indexOf(reason.trim()) is int {
+        return WEB_PAGE_NO_ACCESS_REASON;
+    }
+    // Saved before the wording named the file kinds: it said Google Doc for a video too
+    return reason.trim() == OLD_GENERIC_DRIVE_LINK_REASON ? GENERIC_DRIVE_FILE_LINK_REASON : reason;
+}
+
 # Records that a re-index was skipped because of the caller's save limit, so an admin can retry it.
 #
 # + contentId - The content whose re-index was skipped
@@ -386,10 +406,11 @@ public isolated function deferReindex(int contentId) {
 # + contentId - The content whose link isn't indexable
 # + contentType - Its content type
 # + contentSubtype - Its content subtype, when set
+# + transcriptLink - Its transcript link, when set
 # + link - The link that was rejected
 public isolated function recordUnindexableLink(int contentId, string contentType, string? contentSubtype,
-        string link) {
-    recordIndexFailure(contentId, unindexableLinkReason(contentType, contentSubtype, link));
+        string? transcriptLink, string link) {
+    recordIndexFailure(contentId, unindexableLinkReason(contentType, contentSubtype, transcriptLink, link));
 }
 
 # Indexes a content item. Launched with `start` so the caller never waits on it.
@@ -549,6 +570,31 @@ public isolated function requiresTranscript(string contentType, string? contentS
         || contentType == "salesforce";
 }
 
+# Content that may read from a stand-in document, but doesn't have to: an ordinary website. An admin adds one only when
+# Pitstop can't read the site itself, such as a private or internal one.
+#
+# + contentType - Type of the content
+# + contentSubtype - Subtype of the content, when set
+# + return - Whether an admin may add a transcript link to this content
+public isolated function allowsOptionalTranscript(string contentType, string? contentSubtype) returns boolean {
+    // No subtype is shown as Generic in Pitstop, so it follows the same rule.
+    return contentType == "external" && (contentSubtype == "generic" || isSubtypeBlank(contentSubtype));
+}
+
+# Whether a content item is indexed from its transcript link: always for the types that need one, and for a website
+# only when an admin added one.
+#
+# + contentType - Type of the content
+# + contentSubtype - Subtype of the content, when set
+# + transcriptLink - The content's transcript link, when set
+# + return - Whether the transcript link is what gets indexed
+public isolated function usesTranscript(string contentType, string? contentSubtype, string? transcriptLink)
+        returns boolean {
+    return requiresTranscript(contentType, contentSubtype)
+        || (allowsOptionalTranscript(contentType, contentSubtype) && transcriptLink is string
+            && transcriptLink.trim() != "");
+}
+
 # What should be indexed for a content item right now - its own link, or its transcript link.
 #
 # + contentType - Type of the content
@@ -558,7 +604,7 @@ public isolated function requiresTranscript(string contentType, string? contentS
 # + return - The link to index
 public isolated function indexingLinkFor(string contentType, string? contentSubtype, string contentLink,
         string? transcriptLink) returns string? {
-    return requiresTranscript(contentType, contentSubtype) ? transcriptLink : contentLink;
+    return usesTranscript(contentType, contentSubtype, transcriptLink) ? transcriptLink : contentLink;
 }
 
 # The content's own link, when that's not also the link being indexed.
@@ -566,24 +612,49 @@ public isolated function indexingLinkFor(string contentType, string? contentSubt
 # + contentType - Type of the content
 # + contentSubtype - Subtype of the content, when set
 # + contentLink - The content's link
+# + transcriptLink - The content's transcript link, when set
 # + return - The content's own link, when it differs from what's indexed
-public isolated function displayLinkFor(string contentType, string? contentSubtype, string contentLink)
-        returns string? {
-    return requiresTranscript(contentType, contentSubtype) ? contentLink : ();
+public isolated function displayLinkFor(string contentType, string? contentSubtype, string contentLink,
+        string? transcriptLink) returns string? {
+    return usesTranscript(contentType, contentSubtype, transcriptLink) ? contentLink : ();
+}
+
+# What to tell an admin about a Google Drive link that is saved as a web page (Generic), judged by what the link
+# shows. A Google Doc is a Google Doc; slides and sheets are their own content types; a file on Drive could be a
+# document, a PDF or a video, so all three are named.
+#
+# + link - The Google Drive or Docs link
+# + return - A user-facing reason
+isolated function driveLinkAsWebPageReason(string link) returns string {
+    string lowered = link.trim().toLowerAscii();
+    if lowered.startsWith("https://docs.google.com/document/") {
+        return GENERIC_DOC_LINK_REASON;
+    }
+    if lowered.startsWith("https://docs.google.com/presentation/") {
+        return GENERIC_SLIDES_LINK_REASON;
+    }
+    if lowered.startsWith("https://docs.google.com/spreadsheets/") {
+        return GENERIC_SHEET_LINK_REASON;
+    }
+    return GENERIC_DRIVE_FILE_LINK_REASON;
 }
 
 # The reason a content's link can't be indexed, tailored to what its type actually needs.
 #
 # + contentType - Type of the content
 # + contentSubtype - Subtype of the content, when set
+# + transcriptLink - The content's transcript link, when set
 # + link - The link that was rejected
 # + return - A user-facing reason
-isolated function unindexableLinkReason(string contentType, string? contentSubtype, string link) returns string {
+public isolated function unindexableLinkReason(string contentType, string? contentSubtype, string? transcriptLink,
+        string link) returns string {
+    if usesTranscript(contentType, contentSubtype, transcriptLink) {
+        return "This link can't be indexed. Smart Search only reads Google Drive links.";
+    }
     if contentType == "external" && (contentSubtype == "generic" || isSubtypeBlank(contentSubtype)) {
         // A Drive link here was never fetched - generic external links are only ever read as webpages.
         if isIndexableLink(link) {
-            return "This looks like a Google Drive link, but this content is set to \"Generic\" - "
-                + "change its subtype to Google Doc to index it.";
+            return driveLinkAsWebPageReason(link);
         }
         return "This link can't be indexed. Smart Search couldn't read that page.";
     }
@@ -653,13 +724,16 @@ isolated function reindexAfterLinkChangeLocked(int contentId, string? newLink, s
             return false;
         }
 
-        if newLink is string && isContentLinkIndexable(current.contentType, current.contentSubtype, newLink) {
+        if newLink is string && isContentLinkIndexable(current.contentType, current.contentSubtype,
+                current.transcriptLink, newLink) {
             indexContentForSmartSearch(contentId, newLink, current.description,
-                    displayLinkFor(current.contentType, current.contentSubtype, current.contentLink), requestedBy, false, userJwt);
+                    displayLinkFor(current.contentType, current.contentSubtype, current.contentLink,
+                            current.transcriptLink), requestedBy, false, userJwt);
             return true;
         } else if newLink is string && newLink != "" {
             // Whether or not the previous link was indexable - the admin should see a reason either way.
-            recordIndexFailure(contentId, unindexableLinkReason(current.contentType, current.contentSubtype, newLink));
+            recordIndexFailure(contentId, unindexableLinkReason(current.contentType, current.contentSubtype,
+                    current.transcriptLink, newLink));
             return false;
         }
         return false;
@@ -707,8 +781,9 @@ isolated function retryIndexContentLocked(int contentId, string? requestedBy, st
             recordIndexFailure(contentId, "A Google Doc link is required for this content type");
             return false;
         }
-        if !isContentLinkIndexable(info.contentType, info.contentSubtype, link) {
-            recordIndexFailure(contentId, unindexableLinkReason(info.contentType, info.contentSubtype, link));
+        if !isContentLinkIndexable(info.contentType, info.contentSubtype, info.transcriptLink, link) {
+            recordIndexFailure(contentId, unindexableLinkReason(info.contentType, info.contentSubtype,
+                    info.transcriptLink, link));
             return false;
         }
         if !clearIndexedEntries(contentId, userJwt = userJwt) {
@@ -726,7 +801,8 @@ isolated function retryIndexContentLocked(int contentId, string? requestedBy, st
         // Reserved so the status page lists it as in progress; released once indexed, failed, or not submitted.
         _ = reserveForBackfill(contentId);
         indexContentForSmartSearch(contentId, link, info.description,
-                displayLinkFor(info.contentType, info.contentSubtype, info.contentLink), requestedBy, true, userJwt);
+                displayLinkFor(info.contentType, info.contentSubtype, info.contentLink, info.transcriptLink),
+                        requestedBy, true, userJwt);
         return true;
     }
 }
@@ -993,8 +1069,8 @@ isolated function runBackfillBatchForEmail(string? userEmail, int[] contentIds, 
             releaseBackfillReservation(contentId);
             continue;
         }
-        if !isContentLinkIndexable(info.contentType, info.contentSubtype, link) {
-            recordUnindexableLink(contentId, info.contentType, info.contentSubtype, link);
+        if !isContentLinkIndexable(info.contentType, info.contentSubtype, info.transcriptLink, link) {
+            recordUnindexableLink(contentId, info.contentType, info.contentSubtype, info.transcriptLink, link);
             notIndexableCount += 1;
             releaseBackfillReservation(contentId);
             continue;
@@ -1008,7 +1084,8 @@ isolated function runBackfillBatchForEmail(string? userEmail, int[] contentIds, 
             continue;
         }
         _ = start indexContentForSmartSearch(contentId, link, info.description,
-                displayLinkFor(info.contentType, info.contentSubtype, info.contentLink), requestedBy, false, userJwt);
+                displayLinkFor(info.contentType, info.contentSubtype, info.contentLink, info.transcriptLink),
+                        requestedBy, false, userJwt);
         submitted += 1;
     }
     return {submitted, deferred, notIndexable: notIndexableCount};
@@ -1367,14 +1444,15 @@ isolated function syncIndexedMarkers(string? userJwt = ()) {
 # + count - How many items per page
 # + userJwt - The admin's login token, forwarded so the service can check it
 # + visibilityFilter - Only include content with this visibility, when set
+# + sort - Which end to start from: the latest content first, or the oldest first (the order a run indexes in)
 # + return - A page of results, or an error
 public isolated function getBackfillStatusList(string? contentType, string? contentSubtype,
         BackfillStatus? statusFilter, int page, int count, string? userJwt = (),
-        VisibilityFilter? visibilityFilter = ()) returns BackfillStatusResult|error {
+        VisibilityFilter? visibilityFilter = (), StatusOrder sort = "oldest") returns BackfillStatusResult|error {
     // In the background: the list is read from the database and never waits on the search service. A newly confirmed item shows from the next load.
     _ = start syncIndexedMarkers(userJwt);
     BackfillStatusResult result = check getBackfillStatusPage(contentType, contentSubtype, statusFilter, page, count,
-            visibilityFilter);
+            visibilityFilter, sort);
     // Only a missing page link is lost if this fails - the list itself is still right.
     map<string>|error routePaths = database:getContentRoutePaths(
             from BackfillStatusItem item in result.items select item.contentId);
@@ -1429,10 +1507,11 @@ isolated function keepItemsMatchingVisibility(BackfillStatusItem[] items, map<da
 # + page - Which page to return (1-based)
 # + count - How many items per page
 # + visibilityFilter - Only include content with this visibility, when set
+# + sort - Which end to start from: the latest content first, or the oldest first
 # + return - A page of results, or an error
 isolated function getBackfillStatusPage(string? contentType, string? contentSubtype,
-        BackfillStatus? statusFilter, int page, int count, VisibilityFilter? visibilityFilter = ())
-        returns BackfillStatusResult|error {
+        BackfillStatus? statusFilter, int page, int count, VisibilityFilter? visibilityFilter = (),
+        StatusOrder sort = "oldest") returns BackfillStatusResult|error {
     int effectiveCount = count;
     if effectiveCount < 1 {
         effectiveCount = 1;
@@ -1513,7 +1592,7 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
     int offsetRows = (effectivePage - 1) * effectiveCount;
 
     database:ContentIndexStatus[] rows = check database:getSmartSearchContentStatus(listContentType,
-            listContentSubtype, bucket, offsetRows, effectiveCount, visibility);
+            listContentSubtype, bucket, offsetRows, effectiveCount, visibility, sort == "newest");
     // A run limited to one visibility only queues content that has it, so each row's visibility is needed to label it.
     VisibilityFilter? runVisibility = scope is BulkRunScope ? scope.visibility : ();
     map<database:ContentHiddenState> runStates = {};
@@ -1530,6 +1609,7 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
         if (statusFilter == "not_started" || statusFilter == "queued") && status != statusFilter {
             continue;
         }
+        string? rowReason = row.failureReason;
         items.push({
             contentId: row.contentId,
             description: row.description,
@@ -1537,7 +1617,7 @@ isolated function getBackfillStatusPage(string? contentType, string? contentSubt
             contentSubtype: row.contentSubtype,
             contentLink: row.contentLink,
             status,
-            failureReason: row.failureReason
+            failureReason: rowReason is string ? adminFailureReason(rowReason) : ()
         });
     }
 
@@ -1781,7 +1861,8 @@ isolated function reconcileUncheckedCandidates() returns boolean|error {
     foreach database:UncheckedIndexCandidate candidate in candidates {
         string? link = indexingLinkFor(candidate.contentType, candidate.contentSubtype, candidate.contentLink,
                 candidate.transcriptLink);
-        if link is string && isContentLinkIndexable(candidate.contentType, candidate.contentSubtype, link)
+        if link is string && isContentLinkIndexable(candidate.contentType, candidate.contentSubtype,
+                candidate.transcriptLink, link)
                 && !reconcileIndexStatus(candidate.contentId) {
             return false;
         }
@@ -1800,7 +1881,7 @@ public isolated function listUnindexedContent() returns UnindexedContentItem[]|e
             description: failure.description,
             contentLink: failure.contentLink,
             routePath: failure.routePath,
-            errorMessage: failure.errorMessage,
+            errorMessage: adminFailureReason(failure.errorMessage),
             updatedOn: failure.updatedOn
         };
     // Only the hidden marks are lost if this fails - the list itself is still right.
@@ -2087,7 +2168,8 @@ isolated function refreshIndexedContent(int contentId, string checkedLink) retur
         }
         // A temporary refusal isn't saved as a failure: the old version is still searchable, and the next check retries
         indexContentForSmartSearch(contentId, checkedLink, current.description,
-                displayLinkFor(current.contentType, current.contentSubtype, current.contentLink), SOURCE_REFRESH_REQUESTER,
+                displayLinkFor(current.contentType, current.contentSubtype, current.contentLink,
+                        current.transcriptLink), SOURCE_REFRESH_REQUESTER,
                 recordTemporaryRejection = false);
         // The file really changed, so drafts written from its old text must show as out of date. Not for a web page, whose text can differ
         // at every look and would flag its drafts every week.
@@ -2172,7 +2254,8 @@ isolated function driveConnectionWorks(int[] skipIds) returns boolean {
         }
         string? link = indexingLinkFor(canary.contentType, canary.contentSubtype, canary.contentLink,
                 canary.transcriptLink);
-        if link is () || isWebPageLink(link) || !isContentLinkIndexable(canary.contentType, canary.contentSubtype, link) {
+        if link is () || isWebPageLink(link) || !isContentLinkIndexable(canary.contentType, canary.contentSubtype,
+                canary.transcriptLink, link) {
             continue;
         }
         if tried >= MAX_DRIVE_CANARIES {
@@ -2226,7 +2309,8 @@ isolated function refreshChangedSources() {
         }
         string? link = indexingLinkFor(candidate.contentType, candidate.contentSubtype, candidate.contentLink,
                 candidate.transcriptLink);
-        if link is () || !isContentLinkIndexable(candidate.contentType, candidate.contentSubtype, link) {
+        if link is () || !isContentLinkIndexable(candidate.contentType, candidate.contentSubtype,
+                candidate.transcriptLink, link) {
             continue;
         }
 

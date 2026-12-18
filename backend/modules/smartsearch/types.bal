@@ -160,6 +160,10 @@ public type UnindexedContentItem record {|
 # sits on a hidden page, "published" is content that is neither.
 public type VisibilityFilter "hidden"|"published";
 
+# Which end of the content the admin status list starts from: "oldest" is the order an index run works in (so the order
+# of what it will index next), "newest" puts the latest content first.
+public type StatusOrder "newest"|"oldest";
+
 # One content item's status, for the admin bulk-index status list.
 #
 # + contentId - Id of the content

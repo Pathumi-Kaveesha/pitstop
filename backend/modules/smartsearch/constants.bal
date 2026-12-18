@@ -92,6 +92,35 @@ const string GONE_FILE_REASON = "Pitstop can't open this file any more, so it wa
 const string GONE_PAGE_REASON = "This page no longer exists, so it was removed from Smart Search. "
     + "If it has moved, update the link.";
 
+// What the web page reader says when it could not open a page (private, internal, needs a login, timed out):
+// its exact words.
+final readonly & string[] WEB_PAGE_UNREADABLE_REASONS = [
+    "Could not read that page.",
+    "This link can't be indexed.",
+    "This page took too long to download."
+];
+
+// What an admin sees instead: what went wrong, and what to do about it.
+const string WEB_PAGE_NO_ACCESS_REASON = "Pitstop doesn't have access to read this website (it may be private, "
+    + "internal or need a login). Add a transcript link - a Google Doc with the page's text - to this content and "
+    + "save it. If the website should be readable, try Retry first: the reader can also fail while it is busy.";
+
+// What an admin sees when a Google Drive link is saved as a web page (Generic): web pages are read as web pages,
+// which Drive refuses. What to change depends on the file, which the link only sometimes shows.
+const string GENERIC_DOC_LINK_REASON = "This is a Google Doc link, but this content is set to a web page (Generic). "
+    + "Change its kind to Google Doc to index it.";
+const string GENERIC_SLIDES_LINK_REASON = "This is a Google Slides link. Add it as Google Slides content, "
+    + "not as a link, to index it.";
+const string GENERIC_SHEET_LINK_REASON = "This is a Google Sheet link. Add it as Google Sheet content, "
+    + "not as a link, to index it.";
+const string GENERIC_DRIVE_FILE_LINK_REASON = "This is a Google Drive link, but this content is set to a web page "
+    + "(Generic). Change its kind to match the file: Google Doc or PDF for a document, or Video for a video "
+    + "(a video also needs a transcript link).";
+
+// The wording used before, still saved on content that failed then. It named Google Doc for every Drive link.
+const string OLD_GENERIC_DRIVE_LINK_REASON = "This looks like a Google Drive link, but this content is set to "
+    + "\"Generic\" - change its subtype to Google Doc to index it.";
+
 // Added after the reason a changed file can't be indexed any more.
 const string CHANGED_UNINDEXABLE_SUFFIX = " It changed after it was indexed, so it was removed from Smart Search.";
 
