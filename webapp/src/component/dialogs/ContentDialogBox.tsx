@@ -76,6 +76,24 @@ const needsTranscript = (contentType: string, contentSubtype?: string): boolean 
     contentType === FILETYPE.Lms ||
     contentType === FILETYPE.Salesforce);
 
+// A web page Smart Search reads directly. A transcript link is optional there, for a site it can't open (a private or
+// internal one).
+const allowsOptionalTranscript = (contentType: string, contentSubtype?: string): boolean =>
+  IS_SMART_SEARCH_ENABLED &&
+  contentType === FILETYPE.External_Link &&
+  contentSubtype === CONTENT_SUBTYPE.Generic;
+
+// Whether the form has a transcript field at all: required for some material, optional for a web page.
+const hasTranscriptField = (contentType: string, contentSubtype?: string): boolean =>
+  needsTranscript(contentType, contentSubtype) ||
+  allowsOptionalTranscript(contentType, contentSubtype);
+
+const WEB_PAGE_TRANSCRIPT_FIELD = {
+  label: "Transcript Link (Google Doc, optional)",
+  helperText:
+    "Only if Smart Search can't read this web page, such as a private or internal site. A Google Doc with the page's text - used only for search, never shown to users.",
+};
+
 // The same stored link means something different to fill in, depending on content type.
 const transcriptFieldInfo = (contentType: string) =>
   contentType === FILETYPE.External_Link
@@ -98,6 +116,11 @@ const ContentDialogBox = ({
 }: ContentDialogBoxProps) => {
   const dispatch = useAppDispatch();
   const theme = useTheme();
+  // Whether the saved transcript link has been read into the form, so one that failed to load is never replaced by nothing
+  const [transcriptLoaded, setTranscriptLoaded] = useState(false);
+  const [transcriptFailed, setTranscriptFailed] = useState(false);
+  // Whether the admin typed in the transcript box while the saved one was still loading
+  const transcriptEdited = useRef(false);
   const tagInfo = useAppSelector((state: RootState) =>
     state.page.tagData.map((tag: TagResponse) => tag.tagName),
   );
@@ -133,12 +156,41 @@ const ContentDialogBox = ({
     }
   };
 
+  // What to send as the transcript link: always for the material that needs one. For a web page only when there is one to
+  // send, and on an edit only once the saved one has been loaded (or something was typed).
+  const transcriptToSend = (
+    values: typeof formik.values,
+    saving: "add" | "update",
+  ): string | undefined => {
+    if (needsTranscript(values.contentType, values.contentSubtype)) {
+      return values.transcriptLink;
+    }
+    if (!allowsOptionalTranscript(values.contentType, values.contentSubtype)) {
+      return undefined;
+    }
+    const given = values.transcriptLink.trim();
+    if (saving === "add") {
+      return given === "" ? undefined : given;
+    }
+    return transcriptLoaded || given !== "" ? given : undefined;
+  };
+
+  // Choosing another kind. A transcript typed for a video, course or record is dropped when the item becomes a web page: it described something else.
+  const changeKind = (contentType: string, contentSubtype?: string) => {
+    const droppingTranscript =
+      needsTranscript(formik.values.contentType, formik.values.contentSubtype) &&
+      !needsTranscript(contentType, contentSubtype);
+    formik.setFieldValue("contentType", contentType);
+    formik.setFieldValue("contentSubtype", contentSubtype);
+    if (droppingTranscript) {
+      formik.setFieldValue("transcriptLink", "");
+    }
+  };
+
   const handleAddContent = (values: typeof formik.values, tagsString: string) => {
     const newLink = {
       contentLink: values.contentLink,
-      transcriptLink: needsTranscript(values.contentType, values.contentSubtype)
-        ? values.transcriptLink
-        : undefined,
+      transcriptLink: transcriptToSend(values, "add"),
       contentType: values.contentType,
       contentSubtype:
         values.contentType === FILETYPE.External_Link ? values.contentSubtype : undefined,
@@ -163,9 +215,7 @@ const ContentDialogBox = ({
   const handleUpdateContent = (values: typeof formik.values, tagsString: string) => {
     const updatedContent = {
       contentLink: values.contentLink,
-      transcriptLink: needsTranscript(values.contentType, values.contentSubtype)
-        ? values.transcriptLink
-        : undefined,
+      transcriptLink: transcriptToSend(values, "update"),
       contentType: values.contentType,
       contentSubtype:
         values.contentType === FILETYPE.External_Link ? values.contentSubtype : undefined,
@@ -219,23 +269,76 @@ const ContentDialogBox = ({
     },
   });
 
+  // A web page that has a transcript can't have its link changed while that transcript is unknown: the box looks empty, so nothing would
+  // be said about it, and the server asks for it to be updated or removed. Typing a transcript link settles it.
+  const transcriptUnknown =
+    type === "update" &&
+    allowsOptionalTranscript(formik.values.contentType, formik.values.contentSubtype) &&
+    !needsTranscript(initialValues?.contentType ?? "", initialValues?.contentSubtype) &&
+    !transcriptLoaded &&
+    formik.values.transcriptLink.trim() === "" &&
+    formik.values.contentLink.trim() !== (initialValues?.contentLink ?? "").trim();
+
   // The transcript link is admin-only, so it's fetched separately, only when it's actually needed
   const contentId = initialValues?.contentId;
-  const showsTranscript = needsTranscript(formik.values.contentType, formik.values.contentSubtype);
+  const showsTranscript = hasTranscriptField(
+    formik.values.contentType,
+    formik.values.contentSubtype,
+  );
+  const transcriptField = allowsOptionalTranscript(
+    formik.values.contentType,
+    formik.values.contentSubtype,
+  )
+    ? WEB_PAGE_TRANSCRIPT_FIELD
+    : transcriptFieldInfo(formik.values.contentType);
   useEffect(() => {
     if (!isOpen || type !== "update" || !showsTranscript || !contentId) {
       return;
     }
+    setTranscriptLoaded(false);
+    setTranscriptFailed(false);
+    transcriptEdited.current = false;
+    // An answer that arrives after the form moved on (another kind chosen, or the dialog closed) is not used
+    let current = true;
     ApiService.getInstance()
       .get<{ transcriptLink: string }>(AppConfig.serviceUrls.getTranscriptLink(contentId))
       .then((response) => {
-        formik.setFieldValue("transcriptLink", response.data?.transcriptLink ?? "");
+        if (!current) {
+          return;
+        }
+        // What the admin typed meanwhile is kept; the saved one is not put over it
+        if (transcriptEdited.current) {
+          setTranscriptLoaded(true);
+          return;
+        }
+        // A transcript that belonged to a video, course or record is not carried over to a web page: it described something else
+        const carriedOver =
+          needsTranscript(initialValues?.contentType ?? "", initialValues?.contentSubtype) &&
+          !needsTranscript(formik.values.contentType, formik.values.contentSubtype);
+        formik.setFieldValue(
+          "transcriptLink",
+          carriedOver ? "" : (response.data?.transcriptLink ?? ""),
+        );
+        setTranscriptLoaded(true);
       })
       .catch(() => {
         // Left blank - the admin can still type it in
+        if (current) {
+          setTranscriptFailed(true);
+        }
       });
+    return () => {
+      current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, type, showsTranscript, contentId]);
+  }, [
+    isOpen,
+    type,
+    showsTranscript,
+    contentId,
+    formik.values.contentType,
+    formik.values.contentSubtype,
+  ]);
 
   const handleDeleteTag = async (tagName: string) => {
     try {
@@ -344,7 +447,7 @@ const ContentDialogBox = ({
                 fullWidth
                 value={formik.values.contentType}
                 onBlur={formik.handleBlur}
-                onChange={(event) => formik.setFieldValue("contentType", event.target.value)}
+                onChange={(event) => changeKind(event.target.value, formik.values.contentSubtype)}
                 error={formik.touched.contentType && Boolean(formik.errors.contentType)}
                 displayEmpty
               >
@@ -373,7 +476,7 @@ const ContentDialogBox = ({
                 </Typography>
                 <Select
                   value={formik.values.contentSubtype || CONTENT_SUBTYPE.Generic}
-                  onChange={(e) => formik.setFieldValue("contentSubtype", e.target.value)}
+                  onChange={(e) => changeKind(formik.values.contentType, e.target.value)}
                   displayEmpty
                 >
                   <MenuItem value={CONTENT_SUBTYPE.Generic}>Generic link</MenuItem>
@@ -409,7 +512,7 @@ const ContentDialogBox = ({
             />
           </Box>
 
-          {/* Transcript link, or a material info link - used only for Smart Search indexing, never shown to users */}
+          {/* Transcript link, or a material info link (optional for a web page) - used only for Smart Search indexing, never shown to users */}
           {showsTranscript && (
             <Box>
               <Box sx={{ display: "flex", alignItems: "center", mb: 1.5 }}>
@@ -419,22 +522,32 @@ const ContentDialogBox = ({
                   fontWeight="700"
                   sx={{ color: theme.palette.text.primary }}
                 >
-                  {transcriptFieldInfo(formik.values.contentType).label}
+                  {transcriptField.label}
                 </Typography>
               </Box>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                {transcriptFieldInfo(formik.values.contentType).helperText}
+                {transcriptField.helperText}
               </Typography>
               <TextField
                 fullWidth
                 name="transcriptLink"
                 placeholder="https://docs.google.com/document/d/..."
                 value={formik.values.transcriptLink}
-                onChange={formik.handleChange}
+                onChange={(e) => {
+                  transcriptEdited.current = true;
+                  formik.handleChange(e);
+                }}
                 onBlur={formik.handleBlur}
                 error={formik.touched.transcriptLink && Boolean(formik.errors.transcriptLink)}
                 helperText={formik.touched.transcriptLink && formik.errors.transcriptLink}
               />
+              {transcriptUnknown && (
+                <FormHelperText error={transcriptFailed} sx={{ mt: 1 }}>
+                  {transcriptFailed
+                    ? "Couldn't load the current transcript link, so the link can't be changed yet. Close this and try again, or type a transcript link here."
+                    : "Loading the current transcript link..."}
+                </FormHelperText>
+              )}
             </Box>
           )}
 
@@ -735,7 +848,7 @@ const ContentDialogBox = ({
         <Button
           variant="contained"
           onClick={(e: React.MouseEvent<HTMLButtonElement>) => formik.handleSubmit(e as never)}
-          disabled={!formik.isValid}
+          disabled={!formik.isValid || transcriptUnknown}
           sx={{
             textTransform: "none",
             px: 3,

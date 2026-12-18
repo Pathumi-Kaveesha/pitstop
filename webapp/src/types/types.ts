@@ -19,6 +19,7 @@ import * as Yup from "yup";
 import { NonIndexRouteObject } from "react-router-dom";
 import { IS_SMART_SEARCH_ENABLED } from "@config/constant";
 import { Role, CONTENT_SUBTYPE } from "@utils/types";
+import { isGoogleDriveLink } from "@utils/utils";
 
 export const MAX_LABEL_LENGTH = 50;
 export const MAX_TITLE_LENGTH = 50;
@@ -164,7 +165,21 @@ export const validationContentSchema = Yup.object({
         contentType === "lms" ||
         contentType === "salesforce"),
     then: (schema) => schema.required("A Google Doc link is required for this content type"),
-    otherwise: (schema) => schema.notRequired(),
+    otherwise: (schema) =>
+      schema
+        .notRequired()
+        .test("web-page-transcript-link", "Use a Google Docs or Drive link.", function (value) {
+          // Optional for a web page Smart Search can't read: when one is given, it has to be a Google Docs or Drive link
+          const { contentType, contentSubtype } = this.parent;
+          if (
+            !IS_SMART_SEARCH_ENABLED ||
+            contentType !== "external" ||
+            contentSubtype !== "generic"
+          ) {
+            return true;
+          }
+          return !value || value.trim() === "" || isGoogleDriveLink(value);
+        }),
   }),
   description: Yup.string()
     .min(4, "Too Short!")

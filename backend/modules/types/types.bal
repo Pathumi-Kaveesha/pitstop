@@ -945,8 +945,8 @@ public type HomeUsage record {|
     string[] items;
 |};
 
-# One of the ten fixed stages of a Sales Journey.
-public type JourneyStage "product"|"problems"|"icp"|"positioning"|"discovery"|"stories"|"plays"|"battlecards"|"pricing"|"certify";
+# One of the nine fixed stages of a Sales Journey.
+public type JourneyStage "product"|"problems"|"icp"|"positioning"|"discovery"|"stories"|"battlecards"|"pricing"|"certify";
 
 # How a journey section is shown: one of the eleven fixed AI formats, or "media" (no AI text: the contents, Library contents or links, the
 # admin chose, shown large).

@@ -419,11 +419,27 @@ service http:InterceptableService / on new http:Listener(9090) {
             }
         }
 
+        // A website's transcript link is optional, but when one is given it has to be a Google Drive or Docs link.
+        if smartsearch:isSmartSearchEnabled()
+                && smartsearch:allowsOptionalTranscript(contentPayload.contentType, contentPayload.contentSubtype) {
+            string? optionalTranscript = contentPayload.transcriptLink;
+            if optionalTranscript is string && optionalTranscript.trim() == "" {
+                contentPayload.transcriptLink = ();
+            } else if optionalTranscript is string && !smartsearch:isIndexableLink(optionalTranscript) {
+                string customError = "This link can't be indexed. Smart Search only reads Google Drive links.";
+                log:printWarn(customError);
+                return <http:BadRequest>{
+                    body: customError
+                };
+            }
+        }
+
         // Content is additionally indexed for Smart Search, from its own link or its transcript link
         string? indexLink = smartsearch:indexingLinkFor(contentPayload.contentType, contentPayload.contentSubtype,
                 contentPayload.contentLink, contentPayload.transcriptLink);
         if smartsearch:isSmartSearchEnabled() && indexLink is string
-                && smartsearch:isContentLinkIndexable(contentPayload.contentType, contentPayload.contentSubtype, indexLink) {
+                && smartsearch:isContentLinkIndexable(contentPayload.contentType, contentPayload.contentSubtype,
+                        contentPayload.transcriptLink, indexLink) {
             if !smartsearch:isIngestAllowed(ctx) {
                 return <http:TooManyRequests>{
                     body: constants:SMART_SEARCH_INGEST_LIMIT
@@ -442,7 +458,8 @@ service http:InterceptableService / on new http:Listener(9090) {
             // Fire-and-forget - content creation never waits on indexing.
             _ = start smartsearch:indexContentForSmartSearch(newContentId, indexLink, contentPayload.description,
                     smartsearch:displayLinkFor(contentPayload.contentType, contentPayload.contentSubtype,
-                            contentPayload.contentLink), createdBy, false, smartsearch:userJwtOf(ctx),
+                            contentPayload.contentLink, contentPayload.transcriptLink), createdBy, false,
+                                    smartsearch:userJwtOf(ctx),
                     confirmOutcome = true);
             return http:CREATED;
         }
@@ -459,6 +476,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                 };
             }
             smartsearch:recordUnindexableLink(newContentId, contentPayload.contentType, contentPayload.contentSubtype,
+                    contentPayload.transcriptLink,
                     indexLink);
             return http:CREATED;
         }
@@ -1803,33 +1821,18 @@ service http:InterceptableService / on new http:Listener(9090) {
         if previousInfo is database:IndexingInfo {
             string effectiveContentType = updateContentPayload.contentType ?: previousInfo.contentType;
             string? effectiveContentSubtype = updateContentPayload.contentSubtype ?: previousInfo.contentSubtype;
-            if smartsearch:requiresTranscript(effectiveContentType, effectiveContentSubtype) {
-                string? effectiveTranscriptLink = transcriptLink ?: previousInfo.transcriptLink;
-                if effectiveTranscriptLink is () || effectiveTranscriptLink == "" {
-                    string customError = previousInfo.transcriptLink is string && previousInfo.transcriptLink != ""
-                        ? "This link can't be removed. Delete the content instead if it shouldn't be searchable."
-                        : "A Google Doc link is required for this content type";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-                if contentLink is string && contentLink != previousInfo.contentLink
-                        && (transcriptLink ?: previousInfo.transcriptLink) == previousInfo.transcriptLink {
-                    string customError = "Update the transcript link too - it should describe the new content link.";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-                if transcriptLink is string && !smartsearch:isIndexableLink(transcriptLink) {
-                    string customError = "This link can't be indexed. Smart Search only reads Google Drive links.";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-            } else if previousInfo.transcriptLink is string && previousInfo.transcriptLink != "" {
+            smartsearch:TranscriptUpdateOutcome transcriptOutcome = smartsearch:checkTranscriptUpdate(
+                    previousInfo.contentType, previousInfo.contentSubtype, previousInfo.contentLink,
+                    previousInfo.transcriptLink, effectiveContentType, effectiveContentSubtype, contentLink,
+                    transcriptLink);
+            string? transcriptRefusal = transcriptOutcome.refusal;
+            if transcriptRefusal is string {
+                log:printWarn(transcriptRefusal);
+                return <http:BadRequest>{
+                    body: transcriptRefusal
+                };
+            }
+            if transcriptOutcome.clearTranscript {
                 updateContentPayload.transcriptLink = "";
             }
         }
@@ -1854,17 +1857,20 @@ service http:InterceptableService / on new http:Listener(9090) {
                 string? newLink = smartsearch:indexingLinkFor(freshInfo.contentType, freshInfo.contentSubtype,
                         freshInfo.contentLink, freshInfo.transcriptLink);
                 string? previousDisplayLink = smartsearch:displayLinkFor(previousInfo.contentType,
-                        previousInfo.contentSubtype, previousInfo.contentLink);
+                        previousInfo.contentSubtype, previousInfo.contentLink, previousInfo.transcriptLink);
                 string? newDisplayLink = smartsearch:displayLinkFor(freshInfo.contentType,
-                        freshInfo.contentSubtype, freshInfo.contentLink);
+                        freshInfo.contentSubtype, freshInfo.contentLink, freshInfo.transcriptLink);
                 // Title is part of what gets embedded and stored, so a rename re-indexes too
                 boolean titleChanged = freshInfo.description != previousInfo.description && newLink is string
-                        && smartsearch:isContentLinkIndexable(freshInfo.contentType, freshInfo.contentSubtype, newLink);
+                        && smartsearch:isContentLinkIndexable(freshInfo.contentType, freshInfo.contentSubtype,
+                                freshInfo.transcriptLink, newLink);
                 boolean newNeedsIndexing = newLink is string
-                        && smartsearch:isContentLinkIndexable(freshInfo.contentType, freshInfo.contentSubtype, newLink);
+                        && smartsearch:isContentLinkIndexable(freshInfo.contentType, freshInfo.contentSubtype,
+                                freshInfo.transcriptLink, newLink);
                 // A subtype-only change (e.g. Generic -> Google Doc) can flip this with the link text unchanged
                 boolean previousNeedsIndexing = previousLink is string
                         && smartsearch:isContentLinkIndexable(previousInfo.contentType, previousInfo.contentSubtype,
+                                previousInfo.transcriptLink,
                                 previousLink);
                 if newLink != previousLink || newDisplayLink != previousDisplayLink || titleChanged
                         || newNeedsIndexing != previousNeedsIndexing {
@@ -1876,6 +1882,7 @@ service http:InterceptableService / on new http:Listener(9090) {
                     }
                 } else if !newNeedsIndexing && newLink is string && newLink != "" {
                     smartsearch:recordUnindexableLink(contentId, freshInfo.contentType, freshInfo.contentSubtype,
+                            freshInfo.transcriptLink,
                             newLink);
                 }
             }
@@ -2294,12 +2301,14 @@ service http:InterceptableService / on new http:Listener(9090) {
     # + contentSubtype - Filter by content subtype, when set
     # + status - Only include items in this status, when set
     # + visibility - Only include content that is hidden (switched off or on a hidden page) or published, when set
+    # + sort - "newest" for the latest content first; "oldest" (the default) is the order an index run works in
     # + page - Which page to return (1-based)
     # + count - How many items per page, capped at 100
     # + return - A page of results, 403 Forbidden, 404 Not Found, or 500 Internal Server Error
     resource function get smart\-search/backfill\-status(http:RequestContext ctx, string? contentType = (),
             string? contentSubtype = (), smartsearch:BackfillStatus? status = (),
-            smartsearch:VisibilityFilter? visibility = (), int page = 1, int count = 20)
+            smartsearch:VisibilityFilter? visibility = (), smartsearch:StatusOrder sort = "oldest", int page = 1,
+            int count = 20)
         returns smartsearch:BackfillStatusResult|http:Forbidden|http:NotFound|http:InternalServerError {
 
         if !smartsearch:isSmartSearchEnabled() {
@@ -2312,7 +2321,7 @@ service http:InterceptableService / on new http:Listener(9090) {
 
         smartsearch:BackfillStatusResult|error result =
             smartsearch:getBackfillStatusList(contentType, contentSubtype, status, page, count,
-                    smartsearch:userJwtOf(ctx), visibility);
+                    smartsearch:userJwtOf(ctx), visibility, sort);
         if result is error {
             log:printError(constants:SMART_SEARCH_ERROR, result);
             return <http:InternalServerError>{
