@@ -33,9 +33,8 @@ import httpx
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError
 
 from answering.compose import _finish_at_sentence, strip_links
+from answering.llm_client import build_client
 from config import (
-    ANTHROPIC_API_KEY,
-    ANTHROPIC_BASE_URL,
     GENERATION_MAX_RETRIES,
     GENERATION_RETRY_DELAY_SECONDS,
     JOURNEY_CONNECT_TIMEOUT_SECONDS,
@@ -62,12 +61,7 @@ def _waits(budget: float) -> anthropic.Timeout:
     )
 
 
-_client = anthropic.Anthropic(
-    api_key=ANTHROPIC_API_KEY,
-    base_url=ANTHROPIC_BASE_URL,
-    timeout=_waits(JOURNEY_GENERATION_TIMEOUT_SECONDS),
-    max_retries=0,
-)
+_client = build_client(_waits(JOURNEY_GENERATION_TIMEOUT_SECONDS))
 
 
 # ---- the formats an admin can choose: (block type, its mode, the most the model may write for it)

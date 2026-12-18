@@ -22,9 +22,8 @@ import time
 
 import anthropic
 
+from answering.llm_client import build_client
 from config import (
-    ANTHROPIC_API_KEY,
-    ANTHROPIC_BASE_URL,
     CLAUDE_GENERATION_MODEL,
     GENERATION_CONNECT_TIMEOUT_SECONDS,
     GENERATION_EFFORT,
@@ -37,12 +36,7 @@ from indexing.vectorstore import SearchResult
 
 logger = logging.getLogger("smart-search-service")
 
-_client = anthropic.Anthropic(
-    api_key=ANTHROPIC_API_KEY,
-    base_url=ANTHROPIC_BASE_URL,
-    timeout=anthropic.Timeout(GENERATION_TIMEOUT_SECONDS, connect=GENERATION_CONNECT_TIMEOUT_SECONDS),
-    max_retries=0,
-)
+_client = build_client(anthropic.Timeout(GENERATION_TIMEOUT_SECONDS, connect=GENERATION_CONNECT_TIMEOUT_SECONDS))
 
 SYSTEM_PROMPT = """You answer questions using only the excerpts you are given, which come from internal company documents.
 
