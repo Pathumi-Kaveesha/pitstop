@@ -1821,61 +1821,18 @@ service http:InterceptableService / on new http:Listener(9090) {
         if previousInfo is database:IndexingInfo {
             string effectiveContentType = updateContentPayload.contentType ?: previousInfo.contentType;
             string? effectiveContentSubtype = updateContentPayload.contentSubtype ?: previousInfo.contentSubtype;
-            if smartsearch:requiresTranscript(effectiveContentType, effectiveContentSubtype) {
-                string? effectiveTranscriptLink = transcriptLink ?: previousInfo.transcriptLink;
-                if effectiveTranscriptLink is () || effectiveTranscriptLink == "" {
-                    string customError = previousInfo.transcriptLink is string && previousInfo.transcriptLink != ""
-                        ? "This link can't be removed. Delete the content instead if it shouldn't be searchable."
-                        : "A Google Doc link is required for this content type";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-                if contentLink is string && contentLink != previousInfo.contentLink
-                        && (transcriptLink ?: previousInfo.transcriptLink) == previousInfo.transcriptLink {
-                    string customError = "Update the transcript link too - it should describe the new content link.";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-                if transcriptLink is string && !smartsearch:isIndexableLink(transcriptLink) {
-                    string customError = "This link can't be indexed. Smart Search only reads Google Drive links.";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-            } else if smartsearch:allowsOptionalTranscript(effectiveContentType, effectiveContentSubtype) {
-                // A website: the transcript link is optional and can be removed; when there, it must be a Drive link.
-                string? previousTranscript = previousInfo.transcriptLink;
-                boolean hadTranscript = previousTranscript is string && previousTranscript != "";
-                if transcriptLink is string && transcriptLink.trim() != ""
-                        && !smartsearch:isIndexableLink(transcriptLink) {
-                    string customError = "This link can't be indexed. Smart Search only reads Google Drive links.";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-                // Moved here from a type that needed one: that transcript is cleared below, not asked about again.
-                if hadTranscript && !smartsearch:requiresTranscript(previousInfo.contentType, previousInfo.contentSubtype)
-                        && contentLink is string && contentLink != previousInfo.contentLink
-                        && (transcriptLink ?: previousTranscript) == previousTranscript {
-                    string customError = "Update or remove the transcript link too - it should describe the new "
-                        + "content link.";
-                    log:printWarn(customError);
-                    return <http:BadRequest>{
-                        body: customError
-                    };
-                }
-                // Moved here from a type that needed one: that transcript described something else.
-                if transcriptLink is () && hadTranscript
-                        && smartsearch:requiresTranscript(previousInfo.contentType, previousInfo.contentSubtype) {
-                    updateContentPayload.transcriptLink = "";
-                }
-            } else if previousInfo.transcriptLink is string && previousInfo.transcriptLink != "" {
+            smartsearch:TranscriptUpdateOutcome transcriptOutcome = smartsearch:checkTranscriptUpdate(
+                    previousInfo.contentType, previousInfo.contentSubtype, previousInfo.contentLink,
+                    previousInfo.transcriptLink, effectiveContentType, effectiveContentSubtype, contentLink,
+                    transcriptLink);
+            string? transcriptRefusal = transcriptOutcome.refusal;
+            if transcriptRefusal is string {
+                log:printWarn(transcriptRefusal);
+                return <http:BadRequest>{
+                    body: transcriptRefusal
+                };
+            }
+            if transcriptOutcome.clearTranscript {
                 updateContentPayload.transcriptLink = "";
             }
         }
