@@ -387,8 +387,11 @@ isolated function recordIndexFailure(int contentId, string reason) {
 # + reason - The reason as the search service saved it
 # + return - The reason to show
 public isolated function adminFailureReason(string reason) returns string {
-    if WEB_PAGE_UNREADABLE_REASONS.indexOf(reason.trim()) is int {
+    if WEB_PAGE_BLOCKED_REASONS.indexOf(reason.trim()) is int {
         return WEB_PAGE_NO_ACCESS_REASON;
+    }
+    if WEB_PAGE_UNREADABLE_REASONS.indexOf(reason.trim()) is int {
+        return WEB_PAGE_NO_ACCESS_RETRY_REASON;
     }
     // Saved before the wording named the file kinds: it said Google Doc for a video too
     return reason.trim() == OLD_GENERIC_DRIVE_LINK_REASON ? GENERIC_DRIVE_FILE_LINK_REASON : reason;

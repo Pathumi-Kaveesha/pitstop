@@ -92,18 +92,21 @@ function testTheLinkIsJudgedByWhatIsActuallyRead() {
     test:assertTrue(smartsearch:isContentLinkIndexable("external", "gdoc", (), DOC));
 }
 
-function unreadableReasons() returns map<[string]>|error => {
-    "the page could not be opened": ["Could not read that page."],
-    "the address is internal": ["This link can't be indexed."],
-    "the page took too long": ["This page took too long to download."],
-    "with spaces around it": ["  Could not read that page.  "]
+// [the reason the search service saved, whether trying again could help]
+function unreadableReasons() returns map<[string, boolean]>|error => {
+    "the page could not be opened": ["Could not read that page.", true],
+    "the address is internal, so trying again changes nothing": ["This link can't be indexed.", false],
+    "the page took too long": ["This page took too long to download.", true],
+    "with spaces around it": ["  Could not read that page.  ", true]
 };
 
 @test:Config {dataProvider: unreadableReasons}
-function testAnUnreadableWebsiteTellsTheAdminToAddATranscriptLink(string reason) {
+function testAnUnreadableWebsiteTellsTheAdminToAddATranscriptLink(string reason, boolean retryMayHelp) {
     string shown = smartsearch:adminFailureReason(reason);
     test:assertTrue(shown.includes("Pitstop doesn't have access to read this website"), shown);
     test:assertTrue(shown.includes("Add a transcript link"), shown);
+    // Retry is only suggested where it can help
+    test:assertEquals(shown.includes("try Retry first"), retryMayHelp, shown);
     // Showing it again changes nothing
     test:assertEquals(smartsearch:adminFailureReason(shown), shown);
 }

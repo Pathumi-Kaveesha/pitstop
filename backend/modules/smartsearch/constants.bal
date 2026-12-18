@@ -92,18 +92,28 @@ const string GONE_FILE_REASON = "Pitstop can't open this file any more, so it wa
 const string GONE_PAGE_REASON = "This page no longer exists, so it was removed from Smart Search. "
     + "If it has moved, update the link.";
 
-// What the web page reader says when it could not open a page (private, internal, needs a login, timed out):
-// its exact words.
+// What the web page reader says when it could not open a page, in its exact words. They are written by the search service:
+// smart-search-service/sources/web_page.py and, for "Could not read that page.", main.py. If the wording changes there it
+// must change here too, or the admin is shown the plain reason instead.
+// The address is an internal one, so trying again changes nothing.
+final readonly & string[] WEB_PAGE_BLOCKED_REASONS = [
+    "This link can't be indexed."
+];
+
+// The page could not be fetched (private, needs a login, or a network failure or timeout, which can be passing).
 final readonly & string[] WEB_PAGE_UNREADABLE_REASONS = [
     "Could not read that page.",
-    "This link can't be indexed.",
     "This page took too long to download."
 ];
 
 // What an admin sees instead: what went wrong, and what to do about it.
 const string WEB_PAGE_NO_ACCESS_REASON = "Pitstop doesn't have access to read this website (it may be private, "
     + "internal or need a login). Add a transcript link - a Google Doc with the page's text - to this content and "
-    + "save it. If the website should be readable, try Retry first: the reader can also fail while it is busy.";
+    + "save it.";
+
+// The same, for a failure that can be passing: the reader can also fail while it is busy.
+const string WEB_PAGE_NO_ACCESS_RETRY_REASON = WEB_PAGE_NO_ACCESS_REASON
+    + " If the website should be readable, try Retry first: the reader can also fail while it is busy.";
 
 // What an admin sees when a Google Drive link is saved as a web page (Generic): web pages are read as web pages,
 // which Drive refuses. What to change depends on the file, which the link only sometimes shows.
