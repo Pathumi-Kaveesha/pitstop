@@ -45,6 +45,8 @@ VERTEX_LOCATION = os.environ.get("VERTEX_LOCATION") or "global"
 VERTEX_SERVICE_ACCOUNT_JSON = os.environ.get("VERTEX_SERVICE_ACCOUNT_JSON") or None
 ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
 ANTHROPIC_BASE_URL = os.environ.get("ANTHROPIC_BASE_URL") or None
+# The header that carries the key to the model API.
+ANTHROPIC_API_KEY_HEADER = (os.environ.get("ANTHROPIC_API_KEY_HEADER") or "").strip() or "X-Api-Key"
 if ANTHROPIC_BASE_URL and not ANTHROPIC_BASE_URL.startswith("https://"):
     raise ValueError("ANTHROPIC_BASE_URL must use https:// - the API key is sent to this host.")
 

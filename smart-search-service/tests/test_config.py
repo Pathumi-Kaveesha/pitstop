@@ -95,6 +95,13 @@ def test_defaults_when_only_the_required_settings_are_given():
     }
 
 
+def test_the_api_key_header_defaults_to_x_api_key_and_can_be_changed():
+    assert values("ANTHROPIC_API_KEY_HEADER") == {"ANTHROPIC_API_KEY_HEADER": "X-Api-Key"}
+    assert values("ANTHROPIC_API_KEY_HEADER", ANTHROPIC_API_KEY_HEADER="API-Key") == {
+        "ANTHROPIC_API_KEY_HEADER": "API-Key"
+    }
+
+
 @pytest.mark.parametrize("name", sorted(REQUIRED))
 def test_a_missing_required_setting_stops_the_service_from_starting(name):
     assert f"KeyError: '{name}'" in error_of(**{name: None})
