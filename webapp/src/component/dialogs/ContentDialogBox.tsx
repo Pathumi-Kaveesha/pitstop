@@ -118,6 +118,7 @@ const ContentDialogBox = ({
   const theme = useTheme();
   // Whether the saved transcript link has been read into the form, so one that failed to load is never replaced by nothing
   const [transcriptLoaded, setTranscriptLoaded] = useState(false);
+  const [transcriptFailed, setTranscriptFailed] = useState(false);
   // Whether the admin typed in the transcript box while the saved one was still loading
   const transcriptEdited = useRef(false);
   const tagInfo = useAppSelector((state: RootState) =>
@@ -268,6 +269,16 @@ const ContentDialogBox = ({
     },
   });
 
+  // A web page that has a transcript can't have its link changed while that transcript is unknown: the box looks empty, so nothing would
+  // be said about it, and the server asks for it to be updated or removed. Typing a transcript link settles it.
+  const transcriptUnknown =
+    type === "update" &&
+    allowsOptionalTranscript(formik.values.contentType, formik.values.contentSubtype) &&
+    !needsTranscript(initialValues?.contentType ?? "", initialValues?.contentSubtype) &&
+    !transcriptLoaded &&
+    formik.values.transcriptLink.trim() === "" &&
+    formik.values.contentLink.trim() !== (initialValues?.contentLink ?? "").trim();
+
   // The transcript link is admin-only, so it's fetched separately, only when it's actually needed
   const contentId = initialValues?.contentId;
   const showsTranscript = hasTranscriptField(
@@ -285,6 +296,7 @@ const ContentDialogBox = ({
       return;
     }
     setTranscriptLoaded(false);
+    setTranscriptFailed(false);
     transcriptEdited.current = false;
     // An answer that arrives after the form moved on (another kind chosen, or the dialog closed) is not used
     let current = true;
@@ -311,6 +323,9 @@ const ContentDialogBox = ({
       })
       .catch(() => {
         // Left blank - the admin can still type it in
+        if (current) {
+          setTranscriptFailed(true);
+        }
       });
     return () => {
       current = false;
@@ -526,6 +541,13 @@ const ContentDialogBox = ({
                 error={formik.touched.transcriptLink && Boolean(formik.errors.transcriptLink)}
                 helperText={formik.touched.transcriptLink && formik.errors.transcriptLink}
               />
+              {transcriptUnknown && (
+                <FormHelperText error={transcriptFailed} sx={{ mt: 1 }}>
+                  {transcriptFailed
+                    ? "Couldn't load the current transcript link, so the link can't be changed yet. Close this and try again, or type a transcript link here."
+                    : "Loading the current transcript link..."}
+                </FormHelperText>
+              )}
             </Box>
           )}
 
@@ -826,7 +848,7 @@ const ContentDialogBox = ({
         <Button
           variant="contained"
           onClick={(e: React.MouseEvent<HTMLButtonElement>) => formik.handleSubmit(e as never)}
-          disabled={!formik.isValid}
+          disabled={!formik.isValid || transcriptUnknown}
           sx={{
             textTransform: "none",
             px: 3,
