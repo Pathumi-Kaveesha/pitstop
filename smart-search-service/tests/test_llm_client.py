@@ -14,14 +14,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""The model API key goes out as API-Key and never as X-Api-Key."""
+"""The model API key goes out in the configured header, X-Api-Key by default, and in no other."""
 
 import httpx
 
 from answering import llm_client
 
 
-def test_key_is_sent_as_api_key_header(monkeypatch):
+def test_key_is_sent_as_x_api_key_by_default(monkeypatch):
     seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -40,9 +40,34 @@ def test_key_is_sent_as_api_key_header(monkeypatch):
     client = llm_client.build_client(10.0)
     client.messages.create(model="m", max_tokens=5, messages=[{"role": "user", "content": "x"}])
 
+    assert seen["x-api-key"] == "secret-key"
+    assert "api-key" not in seen
+    assert "authorization" not in seen
+
+
+def test_header_name_can_be_api_key(monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(request.headers)
+        return httpx.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    monkeypatch.setattr(llm_client, "ANTHROPIC_API_KEY", "secret-key")
+    monkeypatch.setattr(llm_client, "ANTHROPIC_API_KEY_HEADER", "API-Key")
+    real = llm_client._Client
+    monkeypatch.setattr(
+        llm_client, "_Client", lambda **kw: real(**kw, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    )
+    llm_client.build_client(10.0).messages.create(
+        model="m", max_tokens=5, messages=[{"role": "user", "content": "x"}]
+    )
+
     assert seen["api-key"] == "secret-key"
     assert "x-api-key" not in seen
-    assert "authorization" not in seen
 
 
 def test_header_name_is_configurable(monkeypatch):

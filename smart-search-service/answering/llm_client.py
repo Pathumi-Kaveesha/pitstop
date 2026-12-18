@@ -14,8 +14,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Builds the client for the model API. The key goes in the header named by ANTHROPIC_API_KEY_HEADER (API-Key by
-default), not the SDK's X-Api-Key."""
+"""Builds the client for the model API. The key goes in the header named by ANTHROPIC_API_KEY_HEADER (X-Api-Key by
+default, as the SDK sends it), not the SDK's X-Api-Key."""
 
 import anthropic
 
