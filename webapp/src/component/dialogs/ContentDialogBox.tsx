@@ -172,6 +172,18 @@ const ContentDialogBox = ({
     return transcriptLoaded || given !== "" ? given : undefined;
   };
 
+  // Choosing another kind. A transcript typed for a video, course or record is dropped when the item becomes a web page: it described something else.
+  const changeKind = (contentType: string, contentSubtype?: string) => {
+    const droppingTranscript =
+      needsTranscript(formik.values.contentType, formik.values.contentSubtype) &&
+      !needsTranscript(contentType, contentSubtype);
+    formik.setFieldValue("contentType", contentType);
+    formik.setFieldValue("contentSubtype", contentSubtype);
+    if (droppingTranscript) {
+      formik.setFieldValue("transcriptLink", "");
+    }
+  };
+
   const handleAddContent = (values: typeof formik.values, tagsString: string) => {
     const newLink = {
       contentLink: values.contentLink,
@@ -412,7 +424,7 @@ const ContentDialogBox = ({
                 fullWidth
                 value={formik.values.contentType}
                 onBlur={formik.handleBlur}
-                onChange={(event) => formik.setFieldValue("contentType", event.target.value)}
+                onChange={(event) => changeKind(event.target.value, formik.values.contentSubtype)}
                 error={formik.touched.contentType && Boolean(formik.errors.contentType)}
                 displayEmpty
               >
@@ -441,7 +453,7 @@ const ContentDialogBox = ({
                 </Typography>
                 <Select
                   value={formik.values.contentSubtype || CONTENT_SUBTYPE.Generic}
-                  onChange={(e) => formik.setFieldValue("contentSubtype", e.target.value)}
+                  onChange={(e) => changeKind(formik.values.contentType, e.target.value)}
                   displayEmpty
                 >
                   <MenuItem value={CONTENT_SUBTYPE.Generic}>Generic link</MenuItem>
